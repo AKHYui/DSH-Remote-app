@@ -51,7 +51,7 @@ flutter pub get
 
 ```bash
 flutter analyze     # 期望输出：No issues found!
-flutter test        # 246 个用例，不需要设备，也不访问网络
+flutter test        # 295 个用例（1 个 live 检查默认跳过），不需要设备，也不访问网络
 ```
 
 ### 3. 构建 release APK
@@ -125,12 +125,10 @@ python tool/make_icons.py     # 需要 Pillow
    # 或者走配对：pair-start → 在服务器上 pair-approve <code> → 在 App 设置页认领配对码
    ```
 
-2. 打开 App → **设置**，填写**中继地址**（例如 `https://relay.example.com:58443`）与**手机令牌**。
-   地址也可只写 `host:port`，应用会规范化为 `https://host[:port]`。
-
-3. 若中继使用自建内部 CA：**不需要**把 CA 装进系统信任库，它已随 APK 打包（`assets/ca.crt`），
-   运行时读入 `SecurityContext`，公网 HTTPS 仍照常可用。设置页会显示该 CA 的 SHA-256 指纹，
-   可与服务器上的 `certs/ca.crt` 核对。
+2. 打开 App → **连接/设置**，选择连接方式并填写**中继地址**与**手机令牌**：
+   - **公网证书**：直接填写 `https://relay.example.com:58443`，使用系统根证书验证。
+   - **自签证书**：无需重编 APK，可在界面中直接**导入 `.crt`/`.pem` 文件**、**粘贴 PEM 内容**，或首次连接时在弹窗中核对 SHA-256 指纹并**信任此证书（TOFU）**；也可临时开启「允许不安全 TLS」。
+   - **HTTP**：支持明文 `http://host:port`（切换时会弹出安全警告确认），适合可信局域网或本地调试。
 
 令牌保存在系统 Keystore / Keychain（`flutter_secure_storage`），不写入 SharedPreferences，
 也不进入仓库。
@@ -143,10 +141,10 @@ python tool/make_icons.py     # 需要 Pillow
 | 历史记录 | 会话快照按**字节**封顶（一个长回合就能占满整个窗口），所以往上滑会按 `session.page` 自动取更早的一页；列表顶部会显示「往上滑看更早的消息」/「正在加载更早的消息…」/「已经到开头了」 |
 | 实时流 | 打开会话即订阅 `session.follow`：先取快照再收实时事件；断线自动重订阅，回到前台亦重订阅；**半开（静默死掉）的连接也能被发现并重开**，见「运维与排错」 |
 | 发消息 | 文本发出即上屏（本地回声，收到持久事件后对账）；可中止当前回合 |
-| 附件 | 图片内嵌在 `session.prompt`（image 块）；其它文件先上传换取 `receiptId`，再随消息发送 |
-| 模型 | 会话内切换 provider / model，选项来自 `model.catalog` |
+| 附件与 `+` 菜单 | 输入框左下角 `+` 菜单集成：添加**文件/图片**（图片内嵌 `session.prompt`，其它文件先上传换 `receiptId`）、**目标 (`/goal`)**、**计划 (`/plan`)**、**反馈 (`/feedback`)**、**压缩 (`/compact`)**、**权限**（切换权限预设）、**模型**及**下载日志**（导出会话 ZIP） |
+| 模型与思考强度 | 合并在左下角 `+` 菜单的「模型」项中，支持切换 provider / model 及模型支持的思考强度（`reasoningEffort`） |
 | 审批与提问 | 手机与电脑同时弹出，先作答的一方生效；手机作答后桌面上的窗口会自行消失 |
-| 产物 | 展示 `present` 声明的交付文件（路径与说明），不下载、不显示文件内容 |
+| 产物预览与下载 | 点击 `present` 声明的交付文件即可通过 `workspace.readFile` 拉取并预览：支持**图片**缩放预览、**Markdown / 文本 / 代码**预览与复制、**PDF** 原生逐页渲染预览；`.bin` / `.zip` 等不可预览文件及所有文件均支持下载保存到手机本地 |
 | 用量状态栏 | 会话底部显示与桌面同源的数字：`N 轮 M 步 · K tok/s · 累计 token · 缓存命中 · 已用上下文`；点一下展开明细（模式、权限、未缓存输入、缓存读/写、输出、上下文占用）。数据取自 DSH 的会话投影，公式与桌面一致 |
 | 新建时选模式 | 新建任务时可选 DSH 的四种模式：**标准 / PTC / 极简 / 创造**（agent preset）。模式在会话启动后即锁定，所以只有创建时能选；上次选择会被记住并预选，任务明细里也显示当前模式 |
 | 归档 | **长按**任务可「归档」（从列表里收起来，之后在抽屉底部的「已归档 N」里找回），对已归档的任务则是「取消归档」。任务还在跑时后端会**先拒绝**而不是直接杀掉，App 据此问你是否停掉它再归档 |
@@ -174,7 +172,7 @@ python tool/make_icons.py     # 需要 Pillow
 ## 测试
 
 ```bash
-flutter test                                    # 246 个用例：不需要设备，也不访问网络
+flutter test                                    # 295 个用例（live 检查默认跳过）：不需要设备，也不访问网络
 
 # 对活中继的 9 项集成检查（需要真实中继与设备令牌）
 export DSH_LIVE_RELAY='https://relay.example.com:58443'
@@ -192,8 +190,8 @@ Windows PowerShell 使用 `$env:DSH_LIVE_RELAY='…'` 的写法。未设置 `DSH
 lib/api/     中继 HTTP + SSE/WebSocket 客户端、数据模型、TLS 信任与 CA 指纹
 lib/chat/    事件流 → 会话记录、Markdown 子集、附件契约（纯 Dart，重点测试对象）
 lib/state/   设置（令牌进 Keystore）与应用状态
-lib/ui/      配对、设备与任务列表、会话界面、设置页、附件选择
-test/        246 个单测 / widget 用例，以及对活中继的 9 项检查
+lib/ui/      配对、设备与任务列表、会话界面、`+` 指令菜单、产物预览/下载、设置页、附件选择
+test/        295 个单测 / widget 用例，以及对活中继的 9 项检查
 tool/        verify_apk.ps1（交付前自检）、make_icons.py 与 icon/（图标源图）
 android/     Android 工程：applicationId、清单、启动器图标资源
 assets/      ca.crt（中继的公开 CA 证书）
