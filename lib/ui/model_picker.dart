@@ -123,6 +123,63 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
         info.id.toLowerCase().contains(needle);
   }
 
+  ModelInfo? _findCurrentInfo() {
+    final cur = widget.current;
+    if (cur == null) return null;
+    for (final group in widget.catalog.groups) {
+      if (group.id != cur.provider) continue;
+      for (final info in group.models) {
+        if (info.id == cur.model) return info;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _selectModel(String provider, ModelInfo info) async {
+    final reasoning = info.reasoning;
+    if (reasoning == null || reasoning.efforts.isEmpty) {
+      Navigator.of(context).pop(ModelSelection(provider: provider, model: info.id));
+      return;
+    }
+    final isSameModel = widget.current?.provider == provider && widget.current?.model == info.id;
+    final initialEffort = isSameModel
+        ? (widget.current?.reasoningEffort ?? reasoning.defaultEffort)
+        : reasoning.defaultEffort;
+
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(AppGap.page, 16, AppGap.page, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('选择思考强度 · ${info.name}', style: Theme.of(ctx).textTheme.titleSmall),
+              const SizedBox(height: 12),
+              for (final effort in reasoning.efforts)
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  selected: effort.id == initialEffort,
+                  selectedTileColor: AppColors.accentSoft,
+                  title: Text(effort.name),
+                  subtitle: effort.description.isNotEmpty ? Text(effort.description) : null,
+                  trailing: effort.id == initialEffort
+                      ? const Icon(Icons.check_rounded, color: AppColors.accent)
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop(effort.id),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    Navigator.of(context).pop(
+      ModelSelection(provider: provider, model: info.id, reasoningEffort: chosen),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -161,11 +218,52 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                 const Spacer(),
                 if (widget.current != null)
                   Text(
-                    '当前 ${widget.current!.shortName}',
+                    widget.current!.reasoningEffort != null
+                        ? '当前 ${widget.current!.shortName} · ${widget.current!.reasoningEffort}'
+                        : '当前 ${widget.current!.shortName}',
                     style: theme.textTheme.labelSmall,
                   ),
               ],
             ),
+          ),
+          Builder(
+            builder: (context) {
+              final currentInfo = _findCurrentInfo();
+              final efforts = currentInfo?.reasoning?.efforts;
+              if (currentInfo == null || efforts == null || efforts.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              final activeEffort =
+                  widget.current?.reasoningEffort ?? currentInfo.reasoning?.defaultEffort;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(AppGap.page, 0, AppGap.page, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('思考强度', style: theme.textTheme.labelSmall),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final effort in efforts)
+                          ChoiceChip(
+                            label: Text(effort.name),
+                            selected: effort.id == activeEffort,
+                            onSelected: (_) => Navigator.of(context).pop(
+                              ModelSelection(
+                                provider: widget.current!.provider,
+                                model: widget.current!.model,
+                                reasoningEffort: effort.id,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(AppGap.page, 0, AppGap.page, 10),
@@ -208,9 +306,7 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                             selected: widget.current != null &&
                                 widget.current!.provider == group.id &&
                                 widget.current!.model == info.id,
-                            onTap: () => Navigator.of(context).pop(
-                              ModelSelection(provider: group.id, model: info.id),
-                            ),
+                            onTap: () => _selectModel(group.id, info),
                           ),
                       ],
                     ],

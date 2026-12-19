@@ -9,6 +9,44 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+/// How the app connects to the relay.
+enum RelayConnectionMode {
+  /// Public CA-signed HTTPS/WSS (e.g. Let's Encrypt).
+  public,
+
+  /// Self-signed or private CA HTTPS/WSS (imported CA PEM, TOFU fingerprint, or skip verify).
+  selfSigned,
+
+  /// Cleartext HTTP/WS (local dev / trusted LAN only).
+  http;
+
+  static RelayConnectionMode fromString(String? raw, {String baseUrl = ''}) {
+    switch (raw) {
+      case 'public':
+        return RelayConnectionMode.public;
+      case 'self_signed':
+      case 'selfSigned':
+        return RelayConnectionMode.selfSigned;
+      case 'http':
+        return RelayConnectionMode.http;
+      default:
+        if (baseUrl.startsWith('http://')) return RelayConnectionMode.http;
+        return RelayConnectionMode.public;
+    }
+  }
+
+  String get wireName {
+    switch (this) {
+      case RelayConnectionMode.public:
+        return 'public';
+      case RelayConnectionMode.selfSigned:
+        return 'self_signed';
+      case RelayConnectionMode.http:
+        return 'http';
+    }
+  }
+}
+
 class RelaySettings {
   const RelaySettings({
     this.baseUrl = '',
@@ -16,9 +54,13 @@ class RelaySettings {
     this.deviceName = 'my phone',
     this.lastDeviceId = '',
     this.lastAgentPreset = '',
+    this.connectionMode = RelayConnectionMode.public,
+    this.customCaPem = '',
+    this.trustedCertSha256 = '',
+    this.allowInsecureTls = false,
   });
 
-  /// e.g. `https://39.100.70.90:58443`
+  /// e.g. `https://relay.example.com:58443` or `http://192.168.1.10:8787`
   final String baseUrl;
 
   /// Device token issued by the relay after pairing.
@@ -31,10 +73,18 @@ class RelaySettings {
   final String lastDeviceId;
 
   /// The agent preset (mode) the last task was created with.
-  ///
-  /// Empty means "the user has never chosen" — the new-task sheet then pre-selects
-  /// DSH's shipped default rather than pretending a choice was made.
   final String lastAgentPreset;
+
+  final RelayConnectionMode connectionMode;
+
+  /// User-imported or pasted PEM certificate for a private CA.
+  final String customCaPem;
+
+  /// SHA-256 fingerprint (colon-separated uppercase hex) trusted via TOFU.
+  final String trustedCertSha256;
+
+  /// Skip TLS certificate verification (for temporary self-signed testing).
+  final bool allowInsecureTls;
 
   bool get hasRelay => baseUrl.isNotEmpty;
   bool get isReady => baseUrl.isNotEmpty && token.isNotEmpty;
@@ -45,6 +95,10 @@ class RelaySettings {
     String? deviceName,
     String? lastDeviceId,
     String? lastAgentPreset,
+    RelayConnectionMode? connectionMode,
+    String? customCaPem,
+    String? trustedCertSha256,
+    bool? allowInsecureTls,
   }) {
     return RelaySettings(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -52,6 +106,10 @@ class RelaySettings {
       deviceName: deviceName ?? this.deviceName,
       lastDeviceId: lastDeviceId ?? this.lastDeviceId,
       lastAgentPreset: lastAgentPreset ?? this.lastAgentPreset,
+      connectionMode: connectionMode ?? this.connectionMode,
+      customCaPem: customCaPem ?? this.customCaPem,
+      trustedCertSha256: trustedCertSha256 ?? this.trustedCertSha256,
+      allowInsecureTls: allowInsecureTls ?? this.allowInsecureTls,
     );
   }
 
@@ -61,31 +119,56 @@ class RelaySettings {
         'deviceName': deviceName,
         'lastDeviceId': lastDeviceId,
         'lastAgentPreset': lastAgentPreset,
+        'connectionMode': connectionMode.wireName,
+        'customCaPem': customCaPem,
+        'trustedCertSha256': trustedCertSha256,
+        'allowInsecureTls': allowInsecureTls,
       };
 
-  static RelaySettings fromJson(Map<String, dynamic> json) => RelaySettings(
-        baseUrl: (json['baseUrl'] as String?) ?? '',
-        token: (json['token'] as String?) ?? '',
-        deviceName: (json['deviceName'] as String?) ?? 'my phone',
-        lastDeviceId: (json['lastDeviceId'] as String?) ?? '',
-        lastAgentPreset: (json['lastAgentPreset'] as String?) ?? '',
-      );
+  static RelaySettings fromJson(Map<String, dynamic> json) {
+    final baseUrl = (json['baseUrl'] as String?) ?? '';
+    return RelaySettings(
+      baseUrl: baseUrl,
+      token: (json['token'] as String?) ?? '',
+      deviceName: (json['deviceName'] as String?) ?? 'my phone',
+      lastDeviceId: (json['lastDeviceId'] as String?) ?? '',
+      lastAgentPreset: (json['lastAgentPreset'] as String?) ?? '',
+      connectionMode: RelayConnectionMode.fromString(
+        json['connectionMode'] as String?,
+        baseUrl: baseUrl,
+      ),
+      customCaPem: (json['customCaPem'] as String?) ?? '',
+      trustedCertSha256: (json['trustedCertSha256'] as String?) ?? '',
+      allowInsecureTls: (json['allowInsecureTls'] as bool?) ?? false,
+    );
+  }
 
   /// Normalises what the user typed into a base URL the client can use.
   ///
-  /// Accepts `39.100.70.90:58443`, `http://…`, `ws://…`, with or without a path,
-  /// and always yields `https://host[:port]` because the relay is TLS-only.
-  static String normaliseBaseUrl(String input) {
+  /// When [mode] is [RelayConnectionMode.http] (or omitted and the user typed
+  /// `http://`/`ws://`), keeps `http://host[:port]`; otherwise yields `https://host[:port]`.
+  static String normaliseBaseUrl(String input, {RelayConnectionMode? mode}) {
     var value = input.trim();
     if (value.isEmpty) return '';
-    if (value.startsWith('wss://')) value = 'https://${value.substring(6)}';
-    if (value.startsWith('ws://')) value = 'https://${value.substring(5)}';
-    if (value.startsWith('http://')) value = 'https://${value.substring(7)}';
-    if (!value.startsWith('https://')) value = 'https://$value';
+
+    final explicitHttp = value.startsWith('http://') || value.startsWith('ws://');
+    final useHttp = mode == RelayConnectionMode.http || (mode == null && explicitHttp);
+
+    if (value.startsWith('wss://')) {
+      value = value.substring(6);
+    } else if (value.startsWith('ws://')) {
+      value = value.substring(5);
+    } else if (value.startsWith('https://')) {
+      value = value.substring(8);
+    } else if (value.startsWith('http://')) {
+      value = value.substring(7);
+    }
+
+    value = '${useHttp ? 'http' : 'https'}://$value';
     final uri = Uri.tryParse(value);
     if (uri == null || uri.host.isEmpty) return '';
     final port = uri.hasPort ? ':${uri.port}' : '';
-    return 'https://${uri.host}$port';
+    return '${useHttp ? 'http' : 'https'}://${uri.host}$port';
   }
 }
 
@@ -127,10 +210,22 @@ class SettingsController extends StateNotifier<RelaySettings> {
     }
   }
 
-  Future<void> setRelay({required String baseUrl, required String deviceName}) async {
+  Future<void> setRelay({
+    required String baseUrl,
+    required String deviceName,
+    RelayConnectionMode? connectionMode,
+    String? customCaPem,
+    String? trustedCertSha256,
+    bool? allowInsecureTls,
+  }) async {
+    final mode = connectionMode ?? state.connectionMode;
     state = state.copyWith(
-      baseUrl: RelaySettings.normaliseBaseUrl(baseUrl),
+      baseUrl: RelaySettings.normaliseBaseUrl(baseUrl, mode: mode),
       deviceName: deviceName.trim().isEmpty ? 'my phone' : deviceName.trim(),
+      connectionMode: mode,
+      customCaPem: customCaPem ?? state.customCaPem,
+      trustedCertSha256: trustedCertSha256 ?? state.trustedCertSha256,
+      allowInsecureTls: allowInsecureTls ?? state.allowInsecureTls,
     );
     await _persist();
   }
@@ -153,7 +248,14 @@ class SettingsController extends StateNotifier<RelaySettings> {
   }
 
   Future<void> signOut() async {
-    state = RelaySettings(baseUrl: state.baseUrl, deviceName: state.deviceName);
+    state = RelaySettings(
+      baseUrl: state.baseUrl,
+      deviceName: state.deviceName,
+      connectionMode: state.connectionMode,
+      customCaPem: state.customCaPem,
+      trustedCertSha256: state.trustedCertSha256,
+      allowInsecureTls: state.allowInsecureTls,
+    );
     await _persist();
   }
 }

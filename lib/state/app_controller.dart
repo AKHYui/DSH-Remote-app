@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +18,7 @@ import '../api/relay_events.dart';
 import '../api/tls.dart';
 import '../chat/attachments.dart';
 import '../chat/transcript.dart';
+import '../ui/deliverable_viewer.dart';
 import 'settings.dart';
 
 /// How an archive attempt ended.
@@ -285,17 +287,29 @@ class AppController extends StateNotifier<AppState> {
 
   String _baseUrl = '';
   String _token = '';
+  String _tlsKey = '';
 
   RelayClient? get client => _client;
   RelayEvents? get events => _events;
 
+  static String _tlsSignature(RelaySettings s) =>
+      '${s.connectionMode.wireName}|${s.customCaPem}|${s.trustedCertSha256}|${s.allowInsecureTls}';
+
   /// (Re)builds the transport for the given settings and probes the relay.
   Future<void> configure(RelaySettings settings) async {
-    if (settings.baseUrl == _baseUrl && settings.token == _token && _client != null) {
+    final nextTlsKey = _tlsSignature(settings);
+    if (settings.baseUrl == _baseUrl &&
+        settings.token == _token &&
+        nextTlsKey == _tlsKey &&
+        _client != null) {
       return;
     }
     _baseUrl = settings.baseUrl;
     _token = settings.token;
+    if (nextTlsKey != _tlsKey) {
+      _securityContext = null;
+      _tlsKey = nextTlsKey;
+    }
 
     await _teardown();
 
@@ -306,15 +320,22 @@ class AppController extends StateNotifier<AppState> {
 
     state = state.copyWith(loading: true, clearError: true);
 
+    String fingerprint = '';
     try {
-      state = state.copyWith(caFingerprint: await relayCaFingerprint());
-    } on Object catch (error) {
-      state = state.copyWith(
-        loading: false,
-        error: '无法加载内置 CA：$error',
-      );
-      return;
+      fingerprint = await relayCaFingerprint();
+    } on Object {
+      fingerprint = '';
     }
+    if (settings.trustedCertSha256.isNotEmpty) {
+      fingerprint = settings.trustedCertSha256;
+    } else if (settings.customCaPem.trim().isNotEmpty) {
+      fingerprint = '自定义 CA';
+    } else if (settings.connectionMode == RelayConnectionMode.http) {
+      fingerprint = '明文 HTTP（未加密）';
+    } else if (fingerprint.isEmpty) {
+      fingerprint = '系统根证书';
+    }
+    state = state.copyWith(caFingerprint: fingerprint);
 
     // The transport is built before the trust store because a test's fake client
     // needs neither, but it must exist before [refresh] runs.
@@ -323,24 +344,30 @@ class AppController extends StateNotifier<AppState> {
       _client = factory(settings.baseUrl, settings.token);
     } else {
       try {
-        _securityContext ??= await buildRelaySecurityContext();
+        _securityContext ??= await buildRelaySecurityContext(
+          customCaPem: settings.customCaPem,
+        );
       } on Object catch (error) {
         state = state.copyWith(
           loading: false,
-          error: '无法加载内置 CA：$error',
+          error: '无法加载 CA 证书：$error',
         );
         return;
       }
       _client = RelayClient(
         baseUrl: settings.baseUrl,
         token: settings.token,
-        httpClient: newRelayHttpClient(_securityContext!),
+        httpClient: newRelayHttpClient(
+          _securityContext!,
+          allowInsecureTls: settings.allowInsecureTls,
+          trustedCertSha256: settings.trustedCertSha256,
+        ),
       );
     }
 
     await refresh();
     if (settings.token.isNotEmpty) {
-      await _startEvents(_securityContext!);
+      await _startEvents(_securityContext!, settings);
       // Anything raised while this phone was away is still waiting on the relay.
       await refreshApprovals();
     }
@@ -825,7 +852,7 @@ class AppController extends StateNotifier<AppState> {
     }
   }
 
-  Future<void> _startEvents(SecurityContext context) async {
+  Future<void> _startEvents(SecurityContext context, RelaySettings settings) async {
     final client = _client;
     if (client == null || client.token.isEmpty) return;
 
@@ -834,7 +861,11 @@ class AppController extends StateNotifier<AppState> {
     _events = RelayEvents(
       baseUrl: client.baseUrl,
       token: client.token,
-      httpClient: newRelayHttpClient(context),
+      httpClient: newRelayHttpClient(
+        context,
+        allowInsecureTls: settings.allowInsecureTls,
+        trustedCertSha256: settings.trustedCertSha256,
+      ),
     );
     _eventSubscription = _events!.events.listen(handleEvent);
     _events!.state.listen((next) {
@@ -907,6 +938,110 @@ class AppController extends StateNotifier<AppState> {
       default:
         break;
     }
+  }
+
+  /// Executes a DSH slash command (e.g. `/compact`, `/plan`, `/goal ...`, `/feedback ...`).
+  Future<String?> executeCommand(String line) async {
+    final client = _client;
+    final deviceId = state.activeDeviceId;
+    final sessionId = state.activeSessionId;
+    if (client == null || deviceId.isEmpty || sessionId == null) {
+      return '请先打开一个会话';
+    }
+    try {
+      await client.op(deviceId, 'commands.execute', {
+        'agentId': sessionId,
+        'line': line,
+        'submittedAttachments': const [],
+      });
+      return null;
+    } on Object catch (error) {
+      return error.toString();
+    }
+  }
+
+  /// Reads the available permission presets from the active desktop.
+  Future<List<PermissionPresetOption>> permissionPresets() async {
+    final client = _client;
+    final deviceId = state.activeDeviceId;
+    if (client == null || deviceId.isEmpty) {
+      throw const RelayException('device_offline', '尚未连接到桌面端');
+    }
+    final raw = await client.op(deviceId, 'permissionPresets.catalog', const {});
+    final options = asMap(raw)['options'];
+    if (options is! List) return const [];
+    return options
+        .whereType<Map<dynamic, dynamic>>()
+        .map((item) => PermissionPresetOption.fromJson(item.cast<String, dynamic>()))
+        .where((opt) => opt.value.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// Switches the active session's permission preset.
+  Future<String?> setPermissionPreset(String preset) async {
+    final client = _client;
+    final deviceId = state.activeDeviceId;
+    final sessionId = state.activeSessionId;
+    if (client == null || deviceId.isEmpty || sessionId == null) {
+      return '请先打开一个会话';
+    }
+    try {
+      await client.op(deviceId, 'permissionPresets.set', {
+        'sessionId': sessionId,
+        'preset': preset,
+      });
+      unawaited(loadSessions());
+      return null;
+    } on Object catch (error) {
+      return error.toString();
+    }
+  }
+
+  /// Exports the active session's log as a ZIP archive via `session.exportLog`.
+  Future<DeliverableContent> exportSessionLog() async {
+    final client = _client;
+    final deviceId = state.activeDeviceId;
+    final sessionId = state.activeSessionId;
+    if (client == null || deviceId.isEmpty || sessionId == null) {
+      throw const RelayException('device_offline', '请先打开一个会话');
+    }
+    final raw = await client.op(deviceId, 'session.exportLog', {
+      'sessionId': sessionId,
+    });
+    final map = asMap(raw);
+    final bytes = base64Decode(asString(map['data']));
+    return DeliverableContent(
+      name: asString(map['name']).isEmpty ? 'session-$sessionId.zip' : asString(map['name']),
+      path: '',
+      size: asInt(map['size'], bytes.length),
+      mimeType: asString(map['mimeType']).isEmpty ? 'application/zip' : asString(map['mimeType']),
+      bytes: bytes,
+    );
+  }
+
+  /// Fetches one deliverable file from the active desktop via `workspace.readFile`.
+  Future<DeliverableContent> readDeliverableFile(String path) async {
+    final client = _client;
+    final deviceId = state.activeDeviceId;
+    if (client == null || deviceId.isEmpty) {
+      throw const RelayException('device_offline', '尚未连接到桌面端');
+    }
+    final cwd = state.activeSession?.cwd ?? '';
+    final raw = await client.op(deviceId, 'workspace.readFile', {
+      if (state.activeSessionId != null) 'sessionId': state.activeSessionId,
+      'path': path,
+      if (cwd.isNotEmpty) 'cwd': cwd,
+    });
+    final map = asMap(raw);
+    final b64 = asString(map['data']);
+    final bytes = base64Decode(b64);
+    return DeliverableContent(
+      name: asString(map['name']).isEmpty ? path.split(RegExp(r'[/\\]')).last : asString(map['name']),
+      path: asString(map['path']).isEmpty ? path : asString(map['path']),
+      size: asInt(map['size'], bytes.length),
+      mimeType: asString(map['mimeType']).isEmpty ? 'application/octet-stream' : asString(map['mimeType']),
+      bytes: bytes,
+    );
   }
 
   /// Answers an approval or question. Removes it optimistically so the card

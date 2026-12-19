@@ -67,15 +67,83 @@ class ModelGroup {
   }
 }
 
-class ModelInfo {
-  const ModelInfo({required this.id, required this.name});
+class ReasoningEffortOption {
+  const ReasoningEffortOption({
+    required this.id,
+    required this.name,
+    this.description = '',
+  });
 
   final String id;
   final String name;
+  final String description;
+
+  static ReasoningEffortOption fromJson(Map<String, dynamic> json) =>
+      ReasoningEffortOption(
+        id: asString(json['id']),
+        name: asString(json['name'], asString(json['id'])),
+        description: asString(json['description']),
+      );
+}
+
+class ReasoningMetadata {
+  const ReasoningMetadata({required this.efforts, this.defaultEffort});
+
+  final List<ReasoningEffortOption> efforts;
+  final String? defaultEffort;
+
+  static ReasoningMetadata? fromJson(Object? value) {
+    final map = asMap(value);
+    final raw = map['efforts'];
+    if (raw is! List || raw.isEmpty) return null;
+    final efforts = raw
+        .whereType<Map<dynamic, dynamic>>()
+        .map((item) => ReasoningEffortOption.fromJson(item.cast<String, dynamic>()))
+        .where((e) => e.id.isNotEmpty)
+        .toList(growable: false);
+    if (efforts.isEmpty) return null;
+    final def = asString(map['defaultEffort']);
+    return ReasoningMetadata(
+      efforts: efforts,
+      defaultEffort: def.isEmpty ? null : def,
+    );
+  }
+}
+
+class ModelInfo {
+  const ModelInfo({
+    required this.id,
+    required this.name,
+    this.reasoning,
+  });
+
+  final String id;
+  final String name;
+  final ReasoningMetadata? reasoning;
 
   static ModelInfo fromJson(Map<String, dynamic> json) => ModelInfo(
         id: asString(json['id']),
         name: asString(json['name'], asString(json['id'])),
+        reasoning: ReasoningMetadata.fromJson(json['reasoning']),
+      );
+}
+
+class PermissionPresetOption {
+  const PermissionPresetOption({
+    required this.value,
+    required this.name,
+    this.description = '',
+  });
+
+  final String value;
+  final String name;
+  final String description;
+
+  static PermissionPresetOption fromJson(Map<String, dynamic> json) =>
+      PermissionPresetOption(
+        value: asString(json['value']),
+        name: asString(json['name'], asString(json['value'])),
+        description: asString(json['description']),
       );
 }
 

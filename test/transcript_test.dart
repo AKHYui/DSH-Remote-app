@@ -784,10 +784,18 @@ void main() {
       expect(RelaySettings.normaliseBaseUrl('39.100.70.90:58443'), 'https://39.100.70.90:58443');
     });
 
-    test('upgrades http and ws', () {
-      expect(RelaySettings.normaliseBaseUrl('http://host:1'), 'https://host:1');
-      expect(RelaySettings.normaliseBaseUrl('ws://host:1'), 'https://host:1');
+    test('respects explicit http/ws and connection modes', () {
+      expect(RelaySettings.normaliseBaseUrl('http://host:1'), 'http://host:1');
+      expect(RelaySettings.normaliseBaseUrl('ws://host:1'), 'http://host:1');
       expect(RelaySettings.normaliseBaseUrl('wss://host:1'), 'https://host:1');
+      expect(
+        RelaySettings.normaliseBaseUrl('http://host:1', mode: RelayConnectionMode.public),
+        'https://host:1',
+      );
+      expect(
+        RelaySettings.normaliseBaseUrl('host:8787', mode: RelayConnectionMode.http),
+        'http://host:8787',
+      );
     });
 
     test('drops paths and query strings', () {

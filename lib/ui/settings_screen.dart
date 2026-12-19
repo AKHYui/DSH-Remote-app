@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/relay_events.dart';
 import '../state/providers.dart';
+import '../state/settings.dart';
 import '../theme.dart';
+import 'setup_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -27,8 +29,18 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.dns_outlined),
-                title: const Text('地址'),
-                subtitle: SelectableText(settings.baseUrl.isEmpty ? '未设置' : settings.baseUrl),
+                title: const Text('地址与模式'),
+                subtitle: SelectableText(
+                  settings.baseUrl.isEmpty
+                      ? '未设置'
+                      : '${settings.baseUrl} (${settings.connectionMode.wireName})',
+                ),
+                trailing: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SetupScreen()),
+                  ),
+                  child: const Text('修改'),
+                ),
               ),
               ListTile(
                 leading: Icon(
@@ -66,7 +78,7 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.verified_user_outlined),
-                title: const Text('内置 CA 指纹（SHA-256）'),
+                title: const Text('当前 TLS 信任'),
                 subtitle: SelectableText(
                   state.caFingerprint.isEmpty ? '尚未加载' : state.caFingerprint,
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
@@ -75,8 +87,11 @@ class SettingsScreen extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Text(
-                  '中继用的是内部 CA 签发的证书，系统信任库里没有它。这个指纹应当与 '
-                  'certs/ca.crt 一致；不一致说明安装包里的 CA 被换过。',
+                  settings.connectionMode == RelayConnectionMode.http
+                      ? '当前使用明文 HTTP/WS 连接，仅建议在可信局域网或本机调试中使用。'
+                      : settings.connectionMode == RelayConnectionMode.selfSigned
+                          ? '当前为自签证书模式（支持导入 CA PEM、首次连接指纹信任或跳过校验）。'
+                          : '当前使用系统根证书信任公网 HTTPS 证书（如 Let\'s Encrypt）。',
                   style: theme.textTheme.bodySmall,
                 ),
               ),

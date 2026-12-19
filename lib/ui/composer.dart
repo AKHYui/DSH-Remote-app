@@ -28,6 +28,7 @@ class Composer extends StatelessWidget {
     this.attachments = const [],
     this.uploading = false,
     this.onAttach,
+    this.onPlusMenu,
     this.onRemoveAttachment,
   });
 
@@ -61,6 +62,9 @@ class Composer extends StatelessWidget {
   /// Tapping the paperclip. Null hides it — a surface that cannot attach
   /// anything should not offer the affordance.
   final VoidCallback? onAttach;
+
+  /// Tapping the bottom-left `+` button (unified DSH command/attachment sheet).
+  final VoidCallback? onPlusMenu;
 
   final void Function(PendingAttachment attachment)? onRemoveAttachment;
 
@@ -111,13 +115,27 @@ class Composer extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              // The placeholder is not decoration: `spaceBetween` with a single
-              // child would place that child at the *start*, so a composer with no
-              // leading widget would drop its buttons on the left.
-              if (leading == null)
-                const SizedBox.shrink()
+              if (onPlusMenu != null || leading != null)
+                Flexible(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (onPlusMenu != null) ...[
+                        _CircleAction(
+                          icon: Icons.add_rounded,
+                          tooltip: '添加与指令',
+                          background: AppColors.surfaceMuted,
+                          foreground: AppColors.textPrimary,
+                          onTap: enabled ? () async => onPlusMenu!() : null,
+                        ),
+                        if (leading != null) const SizedBox(width: 8),
+                      ],
+                      if (leading != null) Flexible(child: leading!),
+                    ],
+                  ),
+                )
               else
-                Flexible(child: leading!),
+                const SizedBox.shrink(),
               // The strip scrolls and the row never wraps, so the send button
               // cannot be pushed off a 853x480 emulator viewport.
               Row(
@@ -141,7 +159,7 @@ class Composer extends StatelessWidget {
                       onTap: onCancel!,
                     ),
                   if (running && onCancel != null) const SizedBox(width: 8),
-                  if (onAttach != null) ...[
+                  if (onAttach != null && onPlusMenu == null) ...[
                     _CircleAction(
                       icon: Icons.attach_file_rounded,
                       tooltip: '添加图片或文件',
