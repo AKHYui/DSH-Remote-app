@@ -57,22 +57,26 @@ class _NewSessionSheetState extends ConsumerState<NewSessionSheet> {
   Future<void> _create() async {
     if (_creating) return;
     setState(() => _creating = true);
-    final controller = ref.read(appControllerProvider.notifier);
-    final sessionId = await controller.createSession(agentPreset: _preset);
-    if (!mounted) return;
-    if (sessionId == null) {
-      setState(() => _creating = false);
-      // The controller keeps the reason on its own state; show it here so the sheet
-      // does not just sit there.
-      final reason = ref.read(appControllerProvider).sessionsError ?? '无法新建任务。';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
-      return;
+    try {
+      final controller = ref.read(appControllerProvider.notifier);
+      final sessionId = await controller.createSession(agentPreset: _preset);
+      if (!mounted) return;
+      if (sessionId == null) {
+        final reason = ref.read(appControllerProvider).sessionsError ?? '无法新建任务。';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+        return;
+      }
+      // App state carries the mode for prompts typed on the welcome screen, which
+      // create the session themselves; the caller persists it for next time.
+      controller.setAgentPreset(_preset);
+      Navigator.of(context).pop(sessionId);
+      widget.onCreated?.call(_preset);
+    } on Object catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('新建任务失败：$error')));
+    } finally {
+      if (mounted) setState(() => _creating = false);
     }
-    // App state carries the mode for prompts typed on the welcome screen, which
-    // create the session themselves; the caller persists it for next time.
-    controller.setAgentPreset(_preset);
-    widget.onCreated?.call(_preset);
-    Navigator.of(context).pop(sessionId);
   }
 
   @override

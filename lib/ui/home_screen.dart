@@ -165,6 +165,304 @@ mixin _AttachmentPicker<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   }
 }
 
+/// Plus-menu actions shared by both the welcome view and an active session.
+mixin _SessionCommandActions<T extends ConsumerStatefulWidget> on _AttachmentPicker<T> {
+  Future<bool> _ensureActiveSession(ScaffoldMessengerState messenger) async {
+    final state = ref.read(appControllerProvider);
+    if (state.activeSessionId != null) return true;
+    final controller = ref.read(appControllerProvider.notifier);
+    final created = await controller.createSession(agentPreset: state.agentPreset);
+    if (created == null) {
+      final reason = ref.read(appControllerProvider).sessionsError ?? '无法新建任务。';
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(reason)));
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _openPlusMenu(SessionSummary? session) async {
+    final state = ref.read(appControllerProvider);
+    final hasSession = session != null || state.activeSessionId != null;
+    final curModel = session?.model ?? ref.read(appControllerProvider.notifier).catalog?.defaultSelection;
+    final modelLabel = curModel == null
+        ? '默认模型'
+        : (curModel.reasoningEffort != null
+            ? '${curModel.shortName} · ${curModel.reasoningEffort}'
+            : curModel.shortName);
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceMutedStrong,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: Text('添加', style: Theme.of(ctx).textTheme.labelSmall),
+              ),
+              ListTile(
+                leading: const Icon(Icons.attach_file_rounded),
+                title: const Text('文件'),
+                subtitle: const Text('添加图片或文件附件'),
+                onTap: () => Navigator.of(ctx).pop('file'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.track_changes_outlined),
+                title: const Text('目标'),
+                subtitle: const Text('设置或查看长期任务目标 (/goal)'),
+                onTap: () => Navigator.of(ctx).pop('goal'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.event_note_outlined),
+                title: const Text('计划'),
+                subtitle: const Text('进入或退出计划模式 (/plan)'),
+                onTap: () => Navigator.of(ctx).pop('plan'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.send_outlined),
+                title: const Text('反馈'),
+                subtitle: const Text('发送关于当前会话的反馈 (/feedback)'),
+                onTap: () => Navigator.of(ctx).pop('feedback'),
+              ),
+              const Divider(height: 12),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: Text('指令', style: Theme.of(ctx).textTheme.labelSmall),
+              ),
+              if (hasSession)
+                ListTile(
+                  leading: const Icon(Icons.compress_outlined),
+                  title: const Text('压缩'),
+                  subtitle: const Text('压缩以上对话内容 (/compact)'),
+                  onTap: () => Navigator.of(ctx).pop('compact'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.shield_outlined),
+                title: const Text('权限'),
+                subtitle: const Text('切换权限预设（沙箱模式与审批策略）'),
+                onTap: () => Navigator.of(ctx).pop('permission'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.storage_outlined),
+                title: const Text('模型'),
+                subtitle: Text('当前：$modelLabel（支持切换思考强度）'),
+                onTap: () => Navigator.of(ctx).pop('model'),
+              ),
+              if (hasSession)
+                ListTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('下载日志'),
+                  subtitle: const Text('将当前会话内容导出为 ZIP'),
+                  onTap: () => Navigator.of(ctx).pop('export'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'file':
+        await _pickAttachment();
+      case 'goal':
+        await _promptAndRunCommand(
+          title: '设置或查看目标 (/goal)',
+          hint: '输入长期目标内容，留空则查看当前目标',
+          commandPrefix: '/goal',
+          allowEmpty: true,
+        );
+      case 'plan':
+        await _runSlashCommand('/plan', successMessage: '已切换计划模式 (/plan)');
+      case 'feedback':
+        await _promptAndRunCommand(
+          title: '发送反馈 (/feedback)',
+          hint: '输入关于当前会话的反馈内容',
+          commandPrefix: '/feedback',
+          allowEmpty: false,
+        );
+      case 'compact':
+        await _runSlashCommand('/compact', successMessage: '已触发对话压缩 (/compact)');
+      case 'permission':
+        await _pickPermissionPreset();
+      case 'model':
+        await _pickSessionModel(session);
+      case 'export':
+        await _exportSessionLog();
+    }
+  }
+
+  Future<void> _runSlashCommand(String line, {required String successMessage}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final controller = ref.read(appControllerProvider.notifier);
+    if (!await _ensureActiveSession(messenger)) return;
+    final err = await controller.executeCommand(line);
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(err ?? successMessage)));
+  }
+
+  Future<void> _promptAndRunCommand({
+    required String title,
+    required String hint,
+    required String commandPrefix,
+    required bool allowEmpty,
+  }) async {
+    final ctrl = TextEditingController();
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 3,
+          minLines: 1,
+          autofocus: true,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('执行'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (!mounted || submitted == null) return;
+    if (submitted.isEmpty && !allowEmpty) return;
+    final line = submitted.isEmpty ? commandPrefix : '$commandPrefix $submitted';
+    await _runSlashCommand(line, successMessage: '已执行 $commandPrefix');
+  }
+
+  Future<void> _pickPermissionPreset() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final controller = ref.read(appControllerProvider.notifier);
+    List<PermissionPresetOption> options;
+    try {
+      options = await controller.permissionPresets();
+    } on Object catch (error) {
+      if (!mounted) return;
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('读取权限预设失败：$error')));
+      return;
+    }
+    if (!mounted) return;
+    if (options.isEmpty) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(content: Text('桌面端没有返回可用的权限预设')));
+      return;
+    }
+
+    final chosen = await showModalBottomSheet<PermissionPresetOption>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(AppGap.page, 16, AppGap.page, 8),
+              child: Text('切换权限预设', style: Theme.of(ctx).textTheme.titleMedium),
+            ),
+            for (final opt in options)
+              ListTile(
+                title: Text(opt.name),
+                subtitle: opt.description.isNotEmpty ? Text(opt.description) : null,
+                onTap: () => Navigator.of(ctx).pop(opt),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    if (!await _ensureActiveSession(messenger)) return;
+    final err = await controller.setPermissionPreset(chosen.value);
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(err ?? '已切换权限预设：${chosen.name}')));
+  }
+
+  Future<void> _pickSessionModel(SessionSummary? session) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final controller = ref.read(appControllerProvider.notifier);
+    final catalog = controller.catalog ?? await controller.loadModelCatalog();
+    if (!mounted) return;
+    if (catalog == null || catalog.isEmpty) {
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(content: Text('桌面端没有返回可用的模型列表')));
+      return;
+    }
+    final chosen = await showModelPicker(
+      context,
+      catalog: catalog,
+      current: session?.model ?? catalog.defaultSelection,
+    );
+    if (!mounted || chosen == null) return;
+    if (!await _ensureActiveSession(messenger)) return;
+    final error = await controller.selectModel(chosen);
+    final label = chosen.reasoningEffort != null
+        ? '${chosen.shortName} (${chosen.reasoningEffort})'
+        : chosen.shortName;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(error ?? '已切换到 $label')));
+  }
+
+  Future<void> _exportSessionLog() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final controller = ref.read(appControllerProvider.notifier);
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(const SnackBar(content: Text('正在打包会话日志…')));
+    try {
+      final zip = await controller.exportSessionLog();
+      if (!mounted) return;
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: '保存会话日志 ZIP',
+        fileName: zip.name,
+        bytes: zip.bytes,
+      );
+      if (!mounted) return;
+      if (saved != null && saved.isNotEmpty) {
+        messenger
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('已导出：${zip.name}')));
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('导出失败：$error')));
+    }
+  }
+}
+
 /// Count of requests waiting, visible even when the panel is scrolled past.
 class _PendingBadge extends StatelessWidget {
   const _PendingBadge({required this.count});
@@ -316,7 +614,8 @@ class WelcomeView extends ConsumerStatefulWidget {
   ConsumerState<WelcomeView> createState() => _WelcomeViewState();
 }
 
-class _WelcomeViewState extends ConsumerState<WelcomeView> with _AttachmentPicker<WelcomeView> {
+class _WelcomeViewState extends ConsumerState<WelcomeView>
+    with _AttachmentPicker<WelcomeView>, _SessionCommandActions<WelcomeView> {
   final _input = TextEditingController();
   bool _sending = false;
 
@@ -423,6 +722,7 @@ class _WelcomeViewState extends ConsumerState<WelcomeView> with _AttachmentPicke
             attachments: state.attachments,
             uploading: state.uploadingAttachments,
             onAttach: _pickAttachment,
+            onPlusMenu: () => _openPlusMenu(null),
             onRemoveAttachment: _removeAttachment,
             leading: WorkspaceChip(
               label: state.workspace.isEmpty ? '默认工作区' : _lastSegment(state.workspace),
@@ -540,7 +840,7 @@ class SessionView extends ConsumerStatefulWidget {
 }
 
 class _SessionViewState extends ConsumerState<SessionView>
-    with _AttachmentPicker<SessionView>, WidgetsBindingObserver {
+    with _AttachmentPicker<SessionView>, _SessionCommandActions<SessionView>, WidgetsBindingObserver {
   final _transcript = Transcript();
   final _input = TextEditingController();
   final _scroll = ScrollController();
@@ -914,277 +1214,6 @@ class _SessionViewState extends ConsumerState<SessionView>
         ),
       ],
     );
-  }
-
-  Future<void> _openPlusMenu(SessionSummary? session) async {
-    final curModel = session?.model ?? ref.read(appControllerProvider.notifier).catalog?.defaultSelection;
-    final modelLabel = curModel == null
-        ? '默认模型'
-        : (curModel.reasoningEffort != null
-            ? '${curModel.shortName} · ${curModel.reasoningEffort}'
-            : curModel.shortName);
-
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceMutedStrong,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                child: Text('添加', style: Theme.of(ctx).textTheme.labelSmall),
-              ),
-              ListTile(
-                leading: const Icon(Icons.attach_file_rounded),
-                title: const Text('文件'),
-                subtitle: const Text('添加图片或文件附件'),
-                onTap: () => Navigator.of(ctx).pop('file'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.track_changes_outlined),
-                title: const Text('目标'),
-                subtitle: const Text('设置或查看长期任务目标 (/goal)'),
-                onTap: () => Navigator.of(ctx).pop('goal'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.event_note_outlined),
-                title: const Text('计划'),
-                subtitle: const Text('进入或退出计划模式 (/plan)'),
-                onTap: () => Navigator.of(ctx).pop('plan'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.send_outlined),
-                title: const Text('反馈'),
-                subtitle: const Text('发送关于当前会话的反馈 (/feedback)'),
-                onTap: () => Navigator.of(ctx).pop('feedback'),
-              ),
-              const Divider(height: 12),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                child: Text('指令', style: Theme.of(ctx).textTheme.labelSmall),
-              ),
-              ListTile(
-                leading: const Icon(Icons.compress_outlined),
-                title: const Text('压缩'),
-                subtitle: const Text('压缩以上对话内容 (/compact)'),
-                onTap: () => Navigator.of(ctx).pop('compact'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.shield_outlined),
-                title: const Text('权限'),
-                subtitle: const Text('切换权限预设（沙箱模式与审批策略）'),
-                onTap: () => Navigator.of(ctx).pop('permission'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.storage_outlined),
-                title: const Text('模型'),
-                subtitle: Text('当前：$modelLabel（支持切换思考强度）'),
-                onTap: () => Navigator.of(ctx).pop('model'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.download_outlined),
-                title: const Text('下载日志'),
-                subtitle: const Text('将当前会话内容导出为 ZIP'),
-                onTap: () => Navigator.of(ctx).pop('export'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'file':
-        await _pickAttachment();
-      case 'goal':
-        await _promptAndRunCommand(
-          title: '设置或查看目标 (/goal)',
-          hint: '输入长期目标内容，留空则查看当前目标',
-          commandPrefix: '/goal',
-          allowEmpty: true,
-        );
-      case 'plan':
-        await _runSlashCommand('/plan', successMessage: '已切换计划模式 (/plan)');
-      case 'feedback':
-        await _promptAndRunCommand(
-          title: '发送反馈 (/feedback)',
-          hint: '输入关于当前会话的反馈内容',
-          commandPrefix: '/feedback',
-          allowEmpty: false,
-        );
-      case 'compact':
-        await _runSlashCommand('/compact', successMessage: '已触发对话压缩 (/compact)');
-      case 'permission':
-        await _pickPermissionPreset();
-      case 'model':
-        await _pickSessionModel(session);
-      case 'export':
-        await _exportSessionLog();
-    }
-  }
-
-  Future<void> _runSlashCommand(String line, {required String successMessage}) async {
-    final err = await ref.read(appControllerProvider.notifier).executeCommand(line);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(err ?? successMessage)));
-  }
-
-  Future<void> _promptAndRunCommand({
-    required String title,
-    required String hint,
-    required String commandPrefix,
-    required bool allowEmpty,
-  }) async {
-    final ctrl = TextEditingController();
-    final submitted = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 3,
-          minLines: 1,
-          autofocus: true,
-          decoration: InputDecoration(hintText: hint),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('执行'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (!mounted || submitted == null) return;
-    if (submitted.isEmpty && !allowEmpty) return;
-    final line = submitted.isEmpty ? commandPrefix : '$commandPrefix $submitted';
-    await _runSlashCommand(line, successMessage: '已执行 $commandPrefix');
-  }
-
-  Future<void> _pickPermissionPreset() async {
-    final controller = ref.read(appControllerProvider.notifier);
-    List<PermissionPresetOption> options;
-    try {
-      options = await controller.permissionPresets();
-    } on Object catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(SnackBar(content: Text('读取权限预设失败：$error')));
-      return;
-    }
-    if (!mounted) return;
-    if (options.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(const SnackBar(content: Text('桌面端没有返回可用的权限预设')));
-      return;
-    }
-
-    final chosen = await showModalBottomSheet<PermissionPresetOption>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(AppGap.page, 16, AppGap.page, 8),
-              child: Text('切换权限预设', style: Theme.of(ctx).textTheme.titleMedium),
-            ),
-            for (final opt in options)
-              ListTile(
-                title: Text(opt.name),
-                subtitle: opt.description.isNotEmpty ? Text(opt.description) : null,
-                onTap: () => Navigator.of(ctx).pop(opt),
-              ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || chosen == null) return;
-    final err = await controller.setPermissionPreset(chosen.value);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(err ?? '已切换权限预设：${chosen.name}')));
-  }
-
-  Future<void> _pickSessionModel(SessionSummary? session) async {
-    final controller = ref.read(appControllerProvider.notifier);
-    final catalog = controller.catalog ?? await controller.loadModelCatalog();
-    if (!mounted) return;
-    if (catalog == null || catalog.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(const SnackBar(content: Text('桌面端没有返回可用的模型列表')));
-      return;
-    }
-    final chosen = await showModelPicker(
-      context,
-      catalog: catalog,
-      current: session?.model ?? catalog.defaultSelection,
-    );
-    if (!mounted || chosen == null) return;
-    final error = await controller.selectModel(chosen);
-    if (!mounted) return;
-    final label = chosen.reasoningEffort != null
-        ? '${chosen.shortName} (${chosen.reasoningEffort})'
-        : chosen.shortName;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(error ?? '已切换到 $label')));
-  }
-
-  Future<void> _exportSessionLog() async {
-    final controller = ref.read(appControllerProvider.notifier);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(const SnackBar(content: Text('正在打包会话日志…')));
-    try {
-      final zip = await controller.exportSessionLog();
-      if (!mounted) return;
-      final saved = await FilePicker.platform.saveFile(
-        dialogTitle: '保存会话日志 ZIP',
-        fileName: zip.name,
-        bytes: zip.bytes,
-      );
-      if (!mounted) return;
-      if (saved != null && saved.isNotEmpty) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(SnackBar(content: Text('已导出：${zip.name}')));
-      }
-    } on Object catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(SnackBar(content: Text('导出失败：$error')));
-    }
   }
 
   Widget _buildTranscript(ThemeData theme) {

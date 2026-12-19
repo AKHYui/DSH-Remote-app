@@ -39,18 +39,22 @@ class AppDrawer extends ConsumerWidget {
               child: _NewTaskButton(
                 busy: state.creatingSession,
                 onTap: () async {
+                  // Capture providers before popping the drawer: once the drawer
+                  // unmounts, its `ref` is disposed and `onCreated` must not read it.
+                  final settings = ref.read(settingsProvider);
+                  final settingsNotifier = ref.read(settingsProvider.notifier);
                   // The sheet needs the drawer gone first: it is its own modal, and
                   // stacking the two would trap the navigation stack.
                   Navigator.of(context).pop();
                   if (!context.mounted) return;
                   await showNewSessionSheet(
                     context,
-                    initialPreset: ref.read(settingsProvider).lastAgentPreset,
+                    initialPreset: settings.lastAgentPreset,
                     // Fire-and-forget: persisting must not hold the sheet open, and a
                     // keystore that is slow or unavailable is not a reason to block
                     // creating a task.
                     onCreated: (presetId) {
-                      unawaited(ref.read(settingsProvider.notifier).rememberPreset(presetId));
+                      unawaited(settingsNotifier.rememberPreset(presetId));
                     },
                   );
                 },
