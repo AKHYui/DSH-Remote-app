@@ -6,6 +6,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../api/models.dart';
 
@@ -107,9 +108,63 @@ final class QuestionCard extends ChatItem {
       );
 }
 
+/// An image or file attached to a user's message.
+final class UserAttachment {
+  const UserAttachment({
+    required this.kind,
+    this.name = '',
+    this.mediaType = '',
+    this.bytes,
+    this.sizeBytes,
+    this.path = '',
+  });
+
+  /// `'image'` or `'file'`.
+  final String kind;
+  final String name;
+  final String mediaType;
+  final Uint8List? bytes;
+  final int? sizeBytes;
+  final String path;
+
+  bool get isImage => kind == 'image';
+
+  bool get isPdf {
+    final lowerName = name.toLowerCase();
+    final lowerPath = path.toLowerCase();
+    return mediaType.toLowerCase().contains('pdf') ||
+        lowerName.endsWith('.pdf') ||
+        lowerPath.endsWith('.pdf');
+  }
+
+  bool get isTextLike {
+    final mime = mediaType.toLowerCase();
+    if (mime.startsWith('text/') ||
+        mime == 'application/json' ||
+        mime == 'application/xml' ||
+        mime == 'application/javascript') {
+      return true;
+    }
+    final target = (name.isNotEmpty ? name : path).toLowerCase();
+    const exts = [
+      '.txt', '.md', '.markdown', '.json', '.yaml', '.yml', '.csv', '.log',
+      '.xml', '.html', '.htm', '.js', '.ts', '.dart', '.py', '.sh', '.sql',
+      '.ini', '.toml', '.conf', '.env',
+    ];
+    return exts.any(target.endsWith);
+  }
+
+  bool get isPreviewable => isImage || isPdf || isTextLike;
+}
+
 /// A message the user sent.
 final class UserBubble extends ChatItem {
-  const UserBubble({required super.seq, required this.text, this.rpcId = ''});
+  const UserBubble({
+    required super.seq,
+    required this.text,
+    this.rpcId = '',
+    this.attachments = const [],
+  });
   final String text;
 
   /// The request id the phone sent with this prompt, when the harness echoed it.
@@ -118,6 +173,8 @@ final class UserBubble extends ChatItem {
   /// locally echoed bubble be matched to its durable event **exactly** rather than
   /// by guessing from the text.
   final String rpcId;
+
+  final List<UserAttachment> attachments;
 }
 
 /// A user message shown locally at the moment the relay accepted it, before the
@@ -133,10 +190,12 @@ final class PendingUserBubble extends ChatItem {
     required super.seq,
     required this.text,
     this.requestId = '',
+    this.attachments = const [],
   });
 
   final String text;
   final String requestId;
+  final List<UserAttachment> attachments;
 }
 
 /// Context the harness injected into the session, which arrives as a
@@ -245,6 +304,89 @@ String attachmentPlaceholder({int images = 0, int files = 0}) => [
     }
   }
   return (images: images, files: files);
+}
+
+Uint8List? _decodeBase64Payload(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final comma = trimmed.startsWith('data:') ? trimmed.indexOf(',') : -1;
+  final payload = comma >= 0 ? trimmed.substring(comma + 1) : trimmed;
+  try {
+    return base64Decode(payload);
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Extracts renderable image/file attachments from a `user/message`'s `content`.
+List<UserAttachment> extractUserAttachments(Object? content) {
+  if (content is! List) return const [];
+  final out = <UserAttachment>[];
+  for (final raw in content) {
+    final map = asMap(raw);
+    final type = asString(map['type']);
+    if (type != 'image' && type != 'file') continue;
+
+    final path = asString(map['path']).isNotEmpty
+        ? asString(map['path'])
+        : (asString(map['filePath']).isNotEmpty
+            ? asString(map['filePath'])
+            : asString(map['url']));
+    var name = asString(map['name']).isNotEmpty
+        ? asString(map['name'])
+        : asString(map['filename']);
+    if (name.isEmpty && path.isNotEmpty) {
+      final parts = path.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty).toList();
+      if (parts.isNotEmpty) name = parts.last;
+    }
+    final mediaType = asString(map['mediaType']).isNotEmpty
+        ? asString(map['mediaType'])
+        : asString(map['mimeType']);
+    final dataStr = asString(map['data']);
+    final bytes = dataStr.isNotEmpty ? _decodeBase64Payload(dataStr) : null;
+    final rawSize = map['size'] ?? map['sizeBytes'];
+    final sizeBytes = rawSize is int ? rawSize : bytes?.length;
+
+    out.add(
+      UserAttachment(
+        kind: type,
+        name: name,
+        mediaType: mediaType,
+        bytes: bytes,
+        sizeBytes: sizeBytes,
+        path: path,
+      ),
+    );
+  }
+  return out;
+}
+
+List<UserAttachment> _mergeUserAttachments(
+  List<UserAttachment> extracted,
+  List<UserAttachment>? cached,
+) {
+  if (cached == null || cached.isEmpty) return extracted;
+  if (extracted.isEmpty) return cached;
+  final out = <UserAttachment>[];
+  for (var i = 0; i < extracted.length; i++) {
+    final ext = extracted[i];
+    final local = i < cached.length ? cached[i] : null;
+    if (local == null || local.kind != ext.kind) {
+      out.add(ext);
+      continue;
+    }
+    out.add(
+      UserAttachment(
+        kind: ext.kind,
+        name: ext.name.isNotEmpty ? ext.name : local.name,
+        mediaType: ext.mediaType.isNotEmpty ? ext.mediaType : local.mediaType,
+        bytes: ext.bytes ?? local.bytes,
+        sizeBytes: ext.sizeBytes ?? local.sizeBytes,
+        path: ext.path.isNotEmpty ? ext.path : local.path,
+      ),
+    );
+  }
+  return out;
 }
 
 /// One file an agent declared as a deliverable.
@@ -458,6 +600,7 @@ class Transcript {
   int _maxSeq = 0;
   int _localSeq = -1;
   final Map<String, int> _toolCallIndex = {};
+  final Map<String, List<UserAttachment>> _localAttachmentsByRpcId = {};
 
   bool get isEmpty => items.isEmpty && streamingText.isEmpty;
 
@@ -485,14 +628,23 @@ class Transcript {
     String text, {
     String requestId = '',
     String attachmentLabel = '',
+    List<UserAttachment> attachments = const [],
   }) {
     final visible = text.trim().isNotEmpty ? text.trim() : attachmentLabel;
-    if (visible.isEmpty) return;
+    if (visible.isEmpty && attachments.isEmpty) return;
+    if (requestId.isNotEmpty && attachments.isNotEmpty) {
+      _localAttachmentsByRpcId[requestId] = attachments;
+    }
     // Already confirmed by the durable log (or already echoed once) — a second
     // local copy would show the same turn twice.
     if (_hasUserBubble(text: visible, rpcId: requestId)) return;
     items.add(
-      PendingUserBubble(seq: _localSeq--, text: visible, requestId: requestId),
+      PendingUserBubble(
+        seq: _localSeq--,
+        text: visible,
+        requestId: requestId,
+        attachments: attachments,
+      ),
     );
   }
 
@@ -635,6 +787,9 @@ class Transcript {
           return;
         }
 
+        final extracted = extractUserAttachments(event.data['content']);
+        final cached = rpcId.isNotEmpty ? _localAttachmentsByRpcId[rpcId] : null;
+        final attachments = _mergeUserAttachments(extracted, cached);
         // A turn carrying only an image or a file flattens to no text at all.
         if (body.isEmpty) {
           final counts = countAttachments(event.data['content']);
@@ -643,8 +798,15 @@ class Transcript {
         // Reconcile first, even when nothing will be rendered: an attachment-only
         // turn still supersedes the echo that announced it.
         _removePendingUser(text, rpcId);
-        if (body.isEmpty) return;
-        items.add(UserBubble(seq: event.seq, text: body, rpcId: rpcId));
+        if (body.isEmpty && attachments.isEmpty) return;
+        items.add(
+          UserBubble(
+            seq: event.seq,
+            text: body,
+            rpcId: rpcId,
+            attachments: attachments,
+          ),
+        );
       case 'assistant/message':
         clearStreaming();
         final message = asMap(event.data['message']);

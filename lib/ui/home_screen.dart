@@ -1115,12 +1115,13 @@ class _SessionViewState extends ConsumerState<SessionView>
             // durable event replaces it when it arrives. Waiting for the follow
             // stream instead is why a message sent from the phone could stay
             // invisible until the App was restarted.
-            onAccepted: (requestId, echoText) {
+            onAccepted: (requestId, echoText, sentAttachments) {
               if (!mounted) return;
               setState(() {
                 _transcript.applyLocalUserMessage(
                   echoText,
                   requestId: requestId,
+                  attachments: sentAttachments,
                 );
               });
             },
@@ -1194,7 +1195,7 @@ class _SessionViewState extends ConsumerState<SessionView>
     return Column(
       children: [
         if (_error != null) _ErrorBar(message: _error!, onRetry: _subscribe),
-        Expanded(child: _buildTranscript(theme)),
+        Expanded(child: _buildTranscript(theme, running: session?.running ?? false)),
         if (metrics != null && !metrics.isEmpty)
           _StatusLine(metrics: metrics, onTap: () => _showMetrics(metrics)),
         Padding(
@@ -1216,11 +1217,11 @@ class _SessionViewState extends ConsumerState<SessionView>
     );
   }
 
-  Widget _buildTranscript(ThemeData theme) {
+  Widget _buildTranscript(ThemeData theme, {required bool running}) {
     final rows = buildRows(_transcript.items);
     final streaming = _transcript.streamingText;
 
-    if (rows.isEmpty && streaming.isEmpty) {
+    if (rows.isEmpty && streaming.isEmpty && !running) {
       return Center(
         child: Text(
           _live ? '这个任务还是空的，发一条消息试试。' : '正在打开任务…',
@@ -1237,7 +1238,8 @@ class _SessionViewState extends ConsumerState<SessionView>
       error: _olderError,
       onRetry: _loadOlder,
     );
-    final itemCount = rows.length + (streaming.isEmpty ? 0 : 1) + 1;
+    final hasLiveRow = streaming.isNotEmpty || running;
+    final itemCount = rows.length + (hasLiveRow ? 1 : 0) + 1;
 
     return ListView.builder(
       controller: _scroll,
@@ -1246,13 +1248,56 @@ class _SessionViewState extends ConsumerState<SessionView>
       itemCount: itemCount,
       itemBuilder: (context, index) {
         if (index == itemCount - 1) return footer;
-        if (streaming.isNotEmpty) {
-          if (index == 0) return _StreamingBubble(text: streaming);
+        if (hasLiveRow) {
+          if (index == 0) {
+            return streaming.isNotEmpty
+                ? _StreamingBubble(text: streaming)
+                : const _AgentRunningIndicator();
+          }
           return _buildRow(theme, rows[reverseIndexOf(rows.length, index - 1)]);
         }
         return _buildRow(theme, rows[reverseIndexOf(rows.length, index)]);
       },
     );
+  }
+
+  void _openUserAttachment(UserAttachment attachment) {
+    final bytes = attachment.bytes;
+    if (bytes != null) {
+      final name = attachment.name.isNotEmpty
+          ? attachment.name
+          : (attachment.isImage ? 'image.png' : 'attachment.bin');
+      final mime = attachment.mediaType.isNotEmpty
+          ? attachment.mediaType
+          : (attachment.isPdf
+              ? 'application/pdf'
+              : (attachment.isImage ? 'image/png' : 'application/octet-stream'));
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DeliverableViewerScreen(
+            file: DeliverableFile(path: name),
+            loader: (_) async => DeliverableContent(
+              name: name,
+              path: name,
+              size: bytes.length,
+              mimeType: mime,
+              bytes: bytes,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    if (attachment.path.isNotEmpty) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DeliverableViewerScreen(
+            file: DeliverableFile(path: attachment.path),
+            loader: (path) => ref.read(appControllerProvider.notifier).readDeliverableFile(path),
+          ),
+        ),
+      );
+    }
   }
 
   Widget _buildRow(ThemeData theme, ConversationRow row) {
@@ -1267,8 +1312,17 @@ class _SessionViewState extends ConsumerState<SessionView>
       case MessageRow():
         final item = row.item;
         return switch (item) {
-          UserBubble() => _UserBubble(text: item.text),
-          PendingUserBubble() => _UserBubble(text: item.text, pending: true),
+          UserBubble() => _UserBubble(
+              text: item.text,
+              attachments: item.attachments,
+              onOpenAttachment: _openUserAttachment,
+            ),
+          PendingUserBubble() => _UserBubble(
+              text: item.text,
+              pending: true,
+              attachments: item.attachments,
+              onOpenAttachment: _openUserAttachment,
+            ),
           ContextNotice() => _ContextNoticeRow(notice: item),
           DeliverablesCard() => _DeliverablesCardView(
             card: item,
@@ -1434,16 +1488,43 @@ class _QuestionCardView extends StatelessWidget {
 /// this ("which of these did I send?"). Green is the app's accent, and nothing
 /// else in the transcript is allowed to use it.
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({required this.text, this.pending = false});
+  const _UserBubble({
+    required this.text,
+    this.pending = false,
+    this.attachments = const [],
+    this.onOpenAttachment,
+  });
 
   final String text;
 
   /// Accepted by the relay but not yet seen in the durable log.
   final bool pending;
+  final List<UserAttachment> attachments;
+  final void Function(UserAttachment attachment)? onOpenAttachment;
+
+  static bool _isPlaceholderText(String raw, List<UserAttachment> attachments) {
+    if (attachments.isEmpty) return false;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return true;
+    final images = attachments.where((a) => a.isImage).length;
+    final files = attachments.where((a) => !a.isImage).length;
+    return trimmed == attachmentPlaceholder(images: images, files: files);
+  }
+
+  static String _formatSize(int? bytes) {
+    if (bytes == null || bytes <= 0) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final showText = text.trim().isNotEmpty && !_isPlaceholderText(text, attachments);
+    final images = attachments.where((a) => a.isImage).toList(growable: false);
+    final files = attachments.where((a) => !a.isImage).toList(growable: false);
+
     return Align(
       alignment: Alignment.centerLeft,
       child: Padding(
@@ -1462,23 +1543,42 @@ class _UserBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: SelectableText(text, style: theme.textTheme.bodyMedium),
-                  ),
-                  if (pending) ...[
-                    const SizedBox(width: 8),
-                    const SizedBox(
-                      width: 13,
-                      height: 13,
-                      child: CircularProgressIndicator(strokeWidth: 1.5),
-                    ),
+              if (images.isNotEmpty) ...[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final img in images) _buildImageTile(context, theme, img),
                   ],
+                ),
+                if (files.isNotEmpty || showText) const SizedBox(height: 8),
+              ],
+              if (files.isNotEmpty) ...[
+                for (var i = 0; i < files.length; i++) ...[
+                  _buildFileTile(context, theme, files[i]),
+                  if (i < files.length - 1 || showText) const SizedBox(height: 6),
                 ],
-              ),
+              ],
+              if (showText || pending)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (showText)
+                      Expanded(
+                        child: SelectableText(text, style: theme.textTheme.bodyMedium),
+                      ),
+                    if (!showText && pending) const Spacer(),
+                    if (pending) ...[
+                      if (showText) const SizedBox(width: 8),
+                      const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.5),
+                      ),
+                    ],
+                  ],
+                ),
               if (pending)
                 Padding(
                   padding: const EdgeInsets.only(top: 5),
@@ -1487,6 +1587,124 @@ class _UserBubble extends StatelessWidget {
                     style: theme.textTheme.labelSmall,
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageTile(BuildContext context, ThemeData theme, UserAttachment img) {
+    final canOpen = img.bytes != null || img.path.isNotEmpty;
+    if (img.bytes != null) {
+      return Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: canOpen ? () => onOpenAttachment?.call(img) : null,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 180, maxHeight: 180),
+            child: Image.memory(
+              img.bytes!,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _imageFallbackBox(theme, img),
+            ),
+          ),
+        ),
+      );
+    }
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: canOpen ? () => onOpenAttachment?.call(img) : null,
+      child: _imageFallbackBox(theme, img),
+    );
+  }
+
+  Widget _imageFallbackBox(ThemeData theme, UserAttachment img) {
+    final label = img.name.isNotEmpty ? img.name : '图片附件';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border.all(color: AppColors.divider),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.image_outlined, size: 18, color: AppColors.textSecondary),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFileTile(BuildContext context, ThemeData theme, UserAttachment file) {
+    final canOpen = file.bytes != null || file.path.isNotEmpty;
+    final icon = file.isPdf
+        ? Icons.picture_as_pdf_outlined
+        : (file.isTextLike ? Icons.description_outlined : Icons.insert_drive_file_outlined);
+    final displayName = file.name.isNotEmpty ? file.name : '附件文件';
+    final sizeLabel = _formatSize(file.sizeBytes);
+    final hint = canOpen
+        ? (file.isPreviewable ? '点击预览' : '点击查看 / 保存')
+        : '';
+    final sub = [
+      if (sizeLabel.isNotEmpty) sizeLabel,
+      if (hint.isNotEmpty) hint,
+    ].join(' · ');
+
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: canOpen ? () => onOpenAttachment?.call(file) : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border.all(color: AppColors.divider),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 20, color: AppColors.accent),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+                    ),
+                    if (sub.isNotEmpty)
+                      Text(
+                        sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall,
+                      ),
+                  ],
+                ),
+              ),
+              if (canOpen) ...[
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textSecondary),
+              ],
             ],
           ),
         ),
@@ -1757,6 +1975,145 @@ class _ContextNoticeRowState extends State<_ContextNoticeRow> {
 /// The composer's `leading` slot: shows the session's current model, or opens
 /// the picker to switch it. Merged into the `+` menu; kept as a helper reference.
 
+/// Smooth breathing status dot used while an agent is actively running/streaming.
+class _PulsingDot extends StatefulWidget {
+  const _PulsingDot({this.size = 8});
+
+  final double size;
+
+  @override
+  State<_PulsingDot> createState() => _PulsingDotState();
+}
+
+class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = Curves.easeInOut.transform(_controller.value);
+        final haloSize = widget.size * (1.2 + 0.8 * t);
+        return SizedBox(
+          width: widget.size * 2,
+          height: widget.size * 2,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                width: haloSize,
+                height: haloSize,
+                decoration: BoxDecoration(
+                  color: AppColors.online.withValues(alpha: 0.25 * (1.0 - t * 0.6)),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              Container(
+                width: widget.size,
+                height: widget.size,
+                decoration: const BoxDecoration(
+                  color: AppColors.online,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Smooth animated indicator shown while the agent is thinking or executing tools.
+class _AgentRunningIndicator extends StatefulWidget {
+  const _AgentRunningIndicator();
+
+  @override
+  State<_AgentRunningIndicator> createState() => _AgentRunningIndicatorState();
+}
+
+class _AgentRunningIndicatorState extends State<_AgentRunningIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 8, 2, 10),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceMuted,
+            borderRadius: BorderRadius.circular(AppRadius.bubble),
+            border: Border.all(color: AppColors.divider),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const _PulsingDot(size: 7),
+              const SizedBox(width: 8),
+              Text(
+                '正在处理任务',
+                style: theme.textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+              ),
+              const SizedBox(width: 6),
+              AnimatedBuilder(
+                animation: _controller,
+                builder: (context, _) {
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: List.generate(3, (i) {
+                      final phase = (_controller.value - i * 0.2) % 1.0;
+                      final wave = phase < 0.5 ? phase * 2 : (1.0 - phase) * 2;
+                      final dy = -3.0 * Curves.easeInOut.transform(wave);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                        child: Transform.translate(
+                          offset: Offset(0, dy),
+                          child: Container(
+                            width: 4,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: AppColors.textSecondary.withValues(alpha: 0.45 + 0.55 * wave),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Text being streamed before the message is committed.
 ///
 /// Deliberately not run through the Markdown renderer: partial markers arrive
@@ -1772,26 +2129,24 @@ class _StreamingBubble extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(2, 10, 2, 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 6, right: 8),
-            child: SizedBox(
-              width: 7,
-              height: 7,
-              child: DecoratedBox(
-                decoration: BoxDecoration(color: AppColors.online, shape: BoxShape.circle),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 160),
+        alignment: Alignment.topLeft,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 3, right: 6),
+              child: _PulsingDot(size: 7),
+            ),
+            Expanded(
+              child: Text(
+                text,
+                style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
               ),
             ),
-          ),
-          Expanded(
-            child: Text(
-              text,
-              style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

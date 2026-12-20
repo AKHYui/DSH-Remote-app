@@ -613,7 +613,7 @@ class AppController extends StateNotifier<AppState> {
   Future<String?> sendPrompt(
     String text, {
     List<PendingAttachment>? attachments,
-    void Function(String requestId, String echoText)? onAccepted,
+    void Function(String requestId, String echoText, List<UserAttachment> attachments)? onAccepted,
   }) async {
     final client = _client;
     if (client == null) return '尚未连接中继。';
@@ -680,6 +680,16 @@ class AppController extends StateNotifier<AppState> {
         uploadingAttachments: false,
         attachments: const [],
       );
+      final echoedAttachments = [
+        for (final item in staged)
+          UserAttachment(
+            kind: item.isImage ? 'image' : 'file',
+            name: item.name,
+            mediaType: item.wireMediaType,
+            bytes: item.bytes,
+            sizeBytes: item.bytes.length,
+          ),
+      ];
       onAccepted?.call(
         requestId,
         text.trim().isNotEmpty
@@ -688,6 +698,7 @@ class AppController extends StateNotifier<AppState> {
                 images: images.length,
                 files: files.length,
               ),
+        echoedAttachments,
       );
     }
     return null;
