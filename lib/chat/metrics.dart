@@ -60,7 +60,9 @@ String cacheHitLabel(double ratio) {
 List<String> metricsSegments(SessionMetrics metrics) {
   final segments = <String>[];
   if (metrics.hasActivity) {
-    segments.add('${metrics.turns} 轮 ${metrics.steps} 步');
+    if (metrics.turns > 0 || metrics.steps > 0) {
+      segments.add('${metrics.turns} 轮 ${metrics.steps} 步');
+    }
     final speed = metrics.tokensPerSecond;
     if (speed != null && metrics.decodeTokens > 0) {
       segments.add('${tokensPerSecondLabel(speed)} tok/s');
@@ -94,7 +96,9 @@ List<(String, String)> metricsDetail(
     rows.add(('权限', permissionLabel(permission)));
   }
   if (metrics.hasActivity) {
-    rows.add(('轮次 / 步骤', '${metrics.turns} / ${metrics.steps}'));
+    if (metrics.turns > 0 || metrics.steps > 0) {
+      rows.add(('轮次 / 步骤', '${metrics.turns} / ${metrics.steps}'));
+    }
     final speed = metrics.tokensPerSecond;
     if (speed != null && metrics.decodeTokens > 0) {
       rows.add((

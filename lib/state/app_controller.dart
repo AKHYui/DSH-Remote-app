@@ -19,6 +19,7 @@ import '../api/tls.dart';
 import '../chat/attachments.dart';
 import '../chat/transcript.dart';
 import '../ui/deliverable_viewer.dart';
+import 'attachment_cache.dart';
 import 'settings.dart';
 
 /// How an archive attempt ended.
@@ -690,6 +691,9 @@ class AppController extends StateNotifier<AppState> {
             sizeBytes: item.bytes.length,
           ),
       ];
+      if (echoedAttachments.isNotEmpty) {
+        unawaited(SentAttachmentCache.instance.save(requestId, echoedAttachments));
+      }
       onAccepted?.call(
         requestId,
         text.trim().isNotEmpty

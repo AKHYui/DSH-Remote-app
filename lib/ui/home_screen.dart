@@ -19,6 +19,7 @@ import '../chat/attachments.dart';
 import '../chat/metrics.dart';
 import '../chat/transcript.dart';
 import '../state/app_controller.dart';
+import '../state/attachment_cache.dart';
 import '../state/providers.dart';
 import '../theme.dart';
 import 'app_drawer.dart';
@@ -83,6 +84,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     return Scaffold(
       key: _scaffoldKey,
       drawer: const AppDrawer(),
+      drawerEdgeDragWidth: 80,
+      onDrawerChanged: (isOpen) {
+        if (isOpen) {
+          unawaited(ref.read(appControllerProvider.notifier).loadSessions());
+        }
+      },
       appBar: AppBar(
         leadingWidth: 62,
         leading: Padding(
@@ -115,18 +122,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       // Rendering them only inside the matching session meant a question asked
       // while the phone was on the home screen — or in another task — was
       // invisible even though it had arrived.
-      body: Column(
-        children: [
-          if (state.loading || state.sessionsLoading)
-            const LinearProgressIndicator(minHeight: 2),
-          if (state.approvals.isNotEmpty)
-            _PendingAsksPanel(asks: state.approvals),
-          Expanded(
-            child: sessionId == null
-                ? const WelcomeView()
-                : SessionView(key: ValueKey(sessionId), sessionId: sessionId),
-          ),
-        ],
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragEnd: (details) {
+          if ((details.primaryVelocity ?? 0) > 420) {
+            _openDrawer();
+          }
+        },
+        child: Column(
+          children: [
+            if (state.loading || state.sessionsLoading)
+              const LinearProgressIndicator(minHeight: 2),
+            if (state.approvals.isNotEmpty)
+              _PendingAsksPanel(asks: state.approvals),
+            Expanded(
+              child: sessionId == null
+                  ? const WelcomeView()
+                  : SessionView(key: ValueKey(sessionId), sessionId: sessionId),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -908,6 +923,23 @@ class _SessionViewState extends ConsumerState<SessionView>
     super.dispose();
   }
 
+  Future<void> _hydrateCachedAttachments() async {
+    final rpcIds = _transcript.missingAttachmentRpcIds();
+    if (rpcIds.isEmpty) return;
+    var updated = false;
+    for (final rpcId in rpcIds) {
+      final cached = await SentAttachmentCache.instance.load(rpcId);
+      if (cached != null && cached.isNotEmpty) {
+        if (_transcript.hydrateAttachments(rpcId, cached)) {
+          updated = true;
+        }
+      }
+    }
+    if (updated && mounted) {
+      setState(() {});
+    }
+  }
+
   /// Loads the previous page when the user reaches the older end of the list.
   ///
   /// The list is reversed, so "scrolling back through history" means approaching
@@ -944,6 +976,7 @@ class _SessionViewState extends ConsumerState<SessionView>
       setState(() {
         _transcript.prependOlder(records, hasMore: page['hasMore'] == true);
       });
+      unawaited(_hydrateCachedAttachments());
     } on Object catch (error) {
       if (!mounted || generation != _generation) return;
       // A failed page is not fatal: the loaded history stays on screen and the
@@ -1077,6 +1110,7 @@ class _SessionViewState extends ConsumerState<SessionView>
             _transcript.applyStreamDelta(frame.streamingText);
           }
         });
+        unawaited(_hydrateCachedAttachments());
       },
       onError: (Object error) {
         if (!mounted || generation != _generation) return;

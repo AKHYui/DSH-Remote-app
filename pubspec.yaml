@@ -4,7 +4,7 @@ description: >-
   The wire contract lives in the relay repository (DSH-Remote-backend,
   docs/PROTOCOL.md).
 publish_to: "none"
-version: 0.2.9+14
+version: 0.3.0+15
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -27,6 +27,8 @@ dependencies:
   image_picker: ^1.1.2
   # Anything that is not an image: the Storage Access Framework, no permission.
   file_picker: ^8.1.2
+  # Persistent local cache directory for sent image/file thumbnails across restarts.
+  path_provider: ^2.1.0
 
 dev_dependencies:
   flutter_test:

@@ -343,10 +343,32 @@ class SessionMetrics {
   }
 
   /// The newer of two readings; `a` wins a tie, so the choice is deterministic.
+  ///
+  /// Partial projections (e.g. `session.list` in DSH 0.3+, which carries
+  /// `tokenUsage` without `sessionStats` or `contextPressure`) must not wipe
+  /// out stats/context already received from `session.follow`.
   static SessionMetrics? freshest(SessionMetrics? a, SessionMetrics? b) {
     if (a == null) return b;
     if (b == null) return a;
-    return b.asOfSeq > a.asOfSeq ? b : a;
+    final newer = b.asOfSeq > a.asOfSeq ? b : a;
+    final older = identical(newer, b) ? a : b;
+    final useNewerStats = newer.turns > 0 || newer.steps > 0;
+    final useNewerContext = newer.contextWindow > 0;
+    final useNewerTokens = newer.totalTokens > 0 || older.totalTokens == 0;
+    return SessionMetrics(
+      asOfSeq: newer.asOfSeq,
+      turns: useNewerStats ? newer.turns : older.turns,
+      steps: useNewerStats ? newer.steps : older.steps,
+      decodeTokens: useNewerStats ? newer.decodeTokens : older.decodeTokens,
+      decodeMs: useNewerStats ? newer.decodeMs : older.decodeMs,
+      uncachedInputTokens: useNewerTokens ? newer.uncachedInputTokens : older.uncachedInputTokens,
+      outputTokens: useNewerTokens ? newer.outputTokens : older.outputTokens,
+      cacheReadTokens: useNewerTokens ? newer.cacheReadTokens : older.cacheReadTokens,
+      cacheWriteTokens: useNewerTokens ? newer.cacheWriteTokens : older.cacheWriteTokens,
+      pressureTokens: useNewerContext ? newer.pressureTokens : older.pressureTokens,
+      projectedTokens: useNewerContext ? newer.projectedTokens : older.projectedTokens,
+      contextWindow: useNewerContext ? newer.contextWindow : older.contextWindow,
+    );
   }
 
   /// Input tokens the provider actually billed.

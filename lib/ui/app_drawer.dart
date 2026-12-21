@@ -603,15 +603,16 @@ class _DrawerFooter extends ConsumerWidget {
             );
           },
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(AppGap.page + 16, 0, AppGap.page, 12),
-          child: Text(
-            relay == null
-                ? (state.error ?? '中继不可达')
-                : '中继 v${relay.version} · 协议 v${relay.protocol}',
-            style: theme.textTheme.labelSmall,
-          ),
-        ),
+        if (relay == null && state.error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppGap.page + 16, 0, AppGap.page, 12),
+            child: Text(
+              state.error!,
+              style: theme.textTheme.labelSmall,
+            ),
+          )
+        else
+          const SizedBox(height: 8),
       ],
     );
   }

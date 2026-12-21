@@ -724,6 +724,40 @@ class Transcript {
     streamingText += delta;
   }
 
+  /// RpcIds of user messages whose attachments are missing local bytes.
+  List<String> missingAttachmentRpcIds() {
+    final out = <String>[];
+    for (final item in items) {
+      if (item is UserBubble &&
+          item.rpcId.isNotEmpty &&
+          item.attachments.any((a) => a.bytes == null)) {
+        out.add(item.rpcId);
+      }
+    }
+    return out;
+  }
+
+  /// Merges disk-cached attachments into any matching `UserBubble` for [rpcId].
+  bool hydrateAttachments(String rpcId, List<UserAttachment> cached) {
+    if (rpcId.isEmpty || cached.isEmpty) return false;
+    _localAttachmentsByRpcId[rpcId] = cached;
+    var changed = false;
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      if (item is UserBubble && item.rpcId == rpcId) {
+        final merged = _mergeUserAttachments(item.attachments, cached);
+        items[i] = UserBubble(
+          seq: item.seq,
+          text: item.text,
+          rpcId: item.rpcId,
+          attachments: merged,
+        );
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   /// Called when the committed message supersedes the streamed text.
   void clearStreaming() => streamingText = '';
 
