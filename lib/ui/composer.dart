@@ -180,7 +180,7 @@ class Composer extends StatelessWidget {
                   if (onVoice != null) ...[
                     _CircleAction(
                       icon: listening ? Icons.graphic_eq_rounded : Icons.mic_none_rounded,
-                      tooltip: listening ? '停止语音输入' : '离线语音输入',
+                      tooltip: listening ? '停止语音输入' : '语音输入',
                       background: listening ? AppColors.dangerSoft : AppColors.surfaceMuted,
                       foreground: listening ? AppColors.danger : AppColors.textPrimary,
                       onTap: enabled ? () async => onVoice!() : null,

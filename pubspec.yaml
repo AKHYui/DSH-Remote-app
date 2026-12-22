@@ -29,10 +29,8 @@ dependencies:
   file_picker: ^8.1.2
   # Persistent local cache directory for sent image/file thumbnails across restarts.
   path_provider: ^2.1.0
-  # Offline on-device speech-to-text (sherpa-onnx + microphone PCM stream + model archive).
-  sherpa_onnx: ^2.0.4
-  record: ^6.1.2
-  archive: ^4.0.7
+  # System native speech-to-text (Android SpeechRecognizer).
+  speech_to_text: ^7.0.0
 
 dev_dependencies:
   flutter_test:

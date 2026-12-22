@@ -194,7 +194,7 @@ mixin _AttachmentPicker<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   }
 }
 
-/// Offline streaming speech-to-text shared by both compose surfaces.
+/// System native speech-to-text shared by both compose surfaces.
 mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   TextEditingController get _voiceInput;
   bool _listening = false;
@@ -216,12 +216,6 @@ mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
       return;
     }
 
-    if (!await SpeechService.instance.isModelReady()) {
-      if (!mounted) return;
-      final ok = await _promptAndDownloadVoiceModel();
-      if (!mounted || !ok) return;
-    }
-
     _voicePrefix = _voiceInput.text.trimRight();
     try {
       await SpeechService.instance.start(
@@ -234,6 +228,9 @@ mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
             text: combined,
             selection: TextSelection.collapsed(offset: combined.length),
           );
+          if (!SpeechService.instance.isListening && _listening) {
+            setState(() => _listening = false);
+          }
         },
         onError: (err) {
           if (!mounted) return;
@@ -251,77 +248,6 @@ mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
         ..clearSnackBars()
         ..showSnackBar(SnackBar(content: Text('无法启动语音输入：$err')));
     }
-  }
-
-  Future<bool> _promptAndDownloadVoiceModel() async {
-    var started = false;
-    var done = false;
-    double? progress;
-    String stage = '首次使用离线语音识别需要下载中英双语模型（约 65 MB），下载后可完全离线使用。';
-
-    final result = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          return AlertDialog(
-            title: const Text('准备离线语音模型'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(stage),
-                if (started) ...[
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(value: progress),
-                ],
-              ],
-            ),
-            actions: [
-              if (!started) ...[
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    setDialogState(() {
-                      started = true;
-                      stage = '正在下载…';
-                    });
-                    try {
-                      await SpeechService.instance.downloadModel(
-                        onProgress: (p, s) {
-                          if (!ctx.mounted) return;
-                          setDialogState(() {
-                            progress = p;
-                            stage = s;
-                          });
-                        },
-                      );
-                      done = true;
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } on Object catch (e) {
-                      if (!ctx.mounted) return;
-                      setDialogState(() {
-                        started = false;
-                        stage = '下载失败：$e';
-                      });
-                    }
-                  },
-                  child: const Text('下载并启用'),
-                ),
-              ] else if (done)
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('完成'),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-    return result == true;
   }
 }
 

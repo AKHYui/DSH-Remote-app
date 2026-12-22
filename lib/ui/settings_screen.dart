@@ -253,76 +253,28 @@ class _VoiceModelTile extends StatefulWidget {
 }
 
 class _VoiceModelTileState extends State<_VoiceModelTile> {
-  bool _ready = false;
-  bool _busy = false;
-  double? _progress;
-  String _stage = '';
+  bool? _available;
 
   @override
   void initState() {
     super.initState();
-    _refresh();
+    _check();
   }
 
-  Future<void> _refresh() async {
-    final ready = await SpeechService.instance.isModelReady();
-    if (mounted) setState(() => _ready = ready);
-  }
-
-  Future<void> _download() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _progress = null;
-      _stage = '准备下载…';
-    });
-    try {
-      await SpeechService.instance.downloadModel(
-        onProgress: (p, s) {
-          if (!mounted) return;
-          setState(() {
-            _progress = p;
-            _stage = s;
-          });
-        },
-      );
-      await _refresh();
-    } on Object catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('语音模型下载失败：$e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _delete() async {
-    await SpeechService.instance.deleteModel();
-    await _refresh();
+  Future<void> _check() async {
+    final ok = await SpeechService.instance.isAvailable();
+    if (mounted) setState(() => _available = ok);
   }
 
   @override
   Widget build(BuildContext context) {
+    final status = _available == null
+        ? '正在检测系统语音识别服务…'
+        : (_available! ? '系统语音识别已就绪' : '当前设备未检测到可用的系统语音识别服务');
     return ListTile(
       leading: const Icon(Icons.mic_none_rounded),
-      title: const Text('离线语音识别模型'),
-      subtitle: _busy
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(_stage),
-                const SizedBox(height: 6),
-                LinearProgressIndicator(value: _progress),
-              ],
-            )
-          : Text(_ready ? '已下载（中英双语本地识别，无需联网）' : '未下载（约 65 MB，点击或首次语音时下载）'),
-      trailing: _busy
-          ? null
-          : (_ready
-              ? TextButton(onPressed: _delete, child: const Text('清理'))
-              : TextButton(onPressed: _download, child: const Text('下载'))),
+      title: const Text('语音输入'),
+      subtitle: Text(status),
     );
   }
 }
