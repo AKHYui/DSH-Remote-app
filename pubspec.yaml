@@ -4,7 +4,7 @@ description: >-
   The wire contract lives in the relay repository (DSH-Remote-backend,
   docs/PROTOCOL.md).
 publish_to: "none"
-version: 0.3.0+15
+version: 0.3.1+16
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -29,6 +29,10 @@ dependencies:
   file_picker: ^8.1.2
   # Persistent local cache directory for sent image/file thumbnails across restarts.
   path_provider: ^2.1.0
+  # Offline on-device speech-to-text (sherpa-onnx + microphone PCM stream + model archive).
+  sherpa_onnx: ^2.0.4
+  record: ^6.1.2
+  archive: ^4.0.7
 
 dev_dependencies:
   flutter_test:
@@ -47,3 +51,4 @@ flutter:
     # 384px — the launcher icons are the same art at their own densities, so the
     # two never drift as long as both come from that one source image.
     - assets/logo.png
+    - assets/pet/

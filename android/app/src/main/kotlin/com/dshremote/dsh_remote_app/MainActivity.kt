@@ -1,9 +1,11 @@
 package com.dshremote.dsh_remote_app
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -32,6 +34,34 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 } else {
                     result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dsh_remote/app")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getVersion" -> {
+                        try {
+                            val info = packageManager.getPackageInfo(packageName, 0)
+                            result.success(info.versionName ?: "0.3.0")
+                        } catch (e: Exception) {
+                            result.success("0.3.0")
+                        }
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.error("bad_args", "url required", null)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("open_error", e.message, null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }

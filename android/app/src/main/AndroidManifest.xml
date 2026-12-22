@@ -5,6 +5,7 @@
          every socket fails with "network is unreachable". Debug builds worked,
          so this went unnoticed until a release APK was actually run. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 
     <!-- The launcher label. The applicationId stays `com.dshremote.dsh_remote_app`
          on purpose: changing it would install a *second* app instead of upgrading

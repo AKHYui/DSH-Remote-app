@@ -2,11 +2,13 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/relay_events.dart';
 import '../state/providers.dart';
 import '../state/settings.dart';
+import '../state/speech_service.dart';
 import '../theme.dart';
 import 'setup_screen.dart';
 
@@ -148,14 +150,56 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
 
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              'DSH Remote 0.1.0 · 协议 v1\n'
-              '会话内容不落盘在这台手机上；审批永远需要你明确作答。',
-              style: theme.textTheme.labelSmall,
-              textAlign: TextAlign.center,
-            ),
+          _Section(
+            title: '形象与语音',
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.pets_outlined),
+                title: const Text('显示大肥鱼形象'),
+                subtitle: const Text('在对话右下角显示可拖拽互动的大肥鱼'),
+                value: settings.petEnabled,
+                onChanged: (value) {
+                  ref.read(settingsProvider.notifier).setPetPreferences(enabled: value);
+                },
+              ),
+              if (settings.petEnabled)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('形象尺寸'),
+                          Text(
+                            '${settings.petSize.round()} dp',
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: settings.petSize,
+                        min: 64,
+                        max: 180,
+                        divisions: 29,
+                        label: '${settings.petSize.round()} dp',
+                        onChanged: (value) {
+                          ref.read(settingsProvider.notifier).setPetPreferences(size: value);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              const _VoiceModelTile(),
+            ],
+          ),
+
+          const _Section(
+            title: '关于',
+            children: [
+              _AboutTiles(),
+            ],
           ),
         ],
       ),
@@ -197,6 +241,157 @@ class _Section extends StatelessWidget {
           ...children,
         ],
       ),
+    );
+  }
+}
+
+class _VoiceModelTile extends StatefulWidget {
+  const _VoiceModelTile();
+
+  @override
+  State<_VoiceModelTile> createState() => _VoiceModelTileState();
+}
+
+class _VoiceModelTileState extends State<_VoiceModelTile> {
+  bool _ready = false;
+  bool _busy = false;
+  double? _progress;
+  String _stage = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final ready = await SpeechService.instance.isModelReady();
+    if (mounted) setState(() => _ready = ready);
+  }
+
+  Future<void> _download() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _progress = null;
+      _stage = '准备下载…';
+    });
+    try {
+      await SpeechService.instance.downloadModel(
+        onProgress: (p, s) {
+          if (!mounted) return;
+          setState(() {
+            _progress = p;
+            _stage = s;
+          });
+        },
+      );
+      await _refresh();
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('语音模型下载失败：$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _delete() async {
+    await SpeechService.instance.deleteModel();
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.mic_none_rounded),
+      title: const Text('离线语音识别模型'),
+      subtitle: _busy
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_stage),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(value: _progress),
+              ],
+            )
+          : Text(_ready ? '已下载（中英双语本地识别，无需联网）' : '未下载（约 65 MB，点击或首次语音时下载）'),
+      trailing: _busy
+          ? null
+          : (_ready
+              ? TextButton(onPressed: _delete, child: const Text('清理'))
+              : TextButton(onPressed: _download, child: const Text('下载'))),
+    );
+  }
+}
+
+class _AboutTiles extends StatefulWidget {
+  const _AboutTiles();
+
+  @override
+  State<_AboutTiles> createState() => _AboutTilesState();
+}
+
+class _AboutTilesState extends State<_AboutTiles> {
+  static const _channel = MethodChannel('dsh_remote/app');
+  static const _repoUrl = 'https://github.com/AKHYui/DSH-Remote-app';
+
+  String _version = '0.3.0';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVersion();
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final v = await _channel.invokeMethod<String>('getVersion');
+      if (v != null && v.isNotEmpty && mounted) {
+        setState(() => _version = v);
+      }
+    } on Object {
+      // Tests and non-Android targets keep the fallback version string.
+    }
+  }
+
+  Future<void> _openGithub() async {
+    try {
+      await _channel.invokeMethod<bool>('openUrl', {'url': _repoUrl});
+    } on Object {
+      await Clipboard.setData(const ClipboardData(text: _repoUrl));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已复制项目 GitHub 地址')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          leading: const Icon(Icons.info_outline_rounded),
+          title: const Text('APP 版本'),
+          trailing: Text(
+            'v$_version',
+            style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
+          ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.code_rounded),
+          title: const Text('关于'),
+          subtitle: const Text(_repoUrl),
+          trailing: const Icon(Icons.open_in_new_rounded, size: 18, color: AppColors.textTertiary),
+          onTap: _openGithub,
+        ),
+      ],
     );
   }
 }

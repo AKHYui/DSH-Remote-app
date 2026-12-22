@@ -29,6 +29,8 @@ class Composer extends StatelessWidget {
     this.uploading = false,
     this.onAttach,
     this.onPlusMenu,
+    this.onVoice,
+    this.listening = false,
     this.onRemoveAttachment,
   });
 
@@ -65,6 +67,12 @@ class Composer extends StatelessWidget {
 
   /// Tapping the bottom-left `+` button (unified DSH command/attachment sheet).
   final VoidCallback? onPlusMenu;
+
+  /// Tapping the microphone button for offline speech-to-text.
+  final Future<void> Function()? onVoice;
+
+  /// True while the microphone is actively recording/transcribing.
+  final bool listening;
 
   final void Function(PendingAttachment attachment)? onRemoveAttachment;
 
@@ -166,6 +174,16 @@ class Composer extends StatelessWidget {
                       background: AppColors.surfaceMuted,
                       foreground: AppColors.textPrimary,
                       onTap: enabled ? () async => onAttach!() : null,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (onVoice != null) ...[
+                    _CircleAction(
+                      icon: listening ? Icons.graphic_eq_rounded : Icons.mic_none_rounded,
+                      tooltip: listening ? '停止语音输入' : '离线语音输入',
+                      background: listening ? AppColors.dangerSoft : AppColors.surfaceMuted,
+                      foreground: listening ? AppColors.danger : AppColors.textPrimary,
+                      onTap: enabled ? () async => onVoice!() : null,
                     ),
                     const SizedBox(width: 8),
                   ],

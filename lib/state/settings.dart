@@ -58,6 +58,8 @@ class RelaySettings {
     this.customCaPem = '',
     this.trustedCertSha256 = '',
     this.allowInsecureTls = false,
+    this.petEnabled = true,
+    this.petSize = 108.0,
   });
 
   /// e.g. `https://relay.example.com:58443` or `http://192.168.1.10:8787`
@@ -86,6 +88,12 @@ class RelaySettings {
   /// Skip TLS certificate verification (for temporary self-signed testing).
   final bool allowInsecureTls;
 
+  /// Whether the floating desktop pet ("大肥鱼") is visible.
+  final bool petEnabled;
+
+  /// Width/height (dp) of the floating pet widget (64..180).
+  final double petSize;
+
   bool get hasRelay => baseUrl.isNotEmpty;
   bool get isReady => baseUrl.isNotEmpty && token.isNotEmpty;
 
@@ -99,6 +107,8 @@ class RelaySettings {
     String? customCaPem,
     String? trustedCertSha256,
     bool? allowInsecureTls,
+    bool? petEnabled,
+    double? petSize,
   }) {
     return RelaySettings(
       baseUrl: baseUrl ?? this.baseUrl,
@@ -110,6 +120,8 @@ class RelaySettings {
       customCaPem: customCaPem ?? this.customCaPem,
       trustedCertSha256: trustedCertSha256 ?? this.trustedCertSha256,
       allowInsecureTls: allowInsecureTls ?? this.allowInsecureTls,
+      petEnabled: petEnabled ?? this.petEnabled,
+      petSize: petSize ?? this.petSize,
     );
   }
 
@@ -123,10 +135,14 @@ class RelaySettings {
         'customCaPem': customCaPem,
         'trustedCertSha256': trustedCertSha256,
         'allowInsecureTls': allowInsecureTls,
+        'petEnabled': petEnabled,
+        'petSize': petSize,
       };
 
   static RelaySettings fromJson(Map<String, dynamic> json) {
     final baseUrl = (json['baseUrl'] as String?) ?? '';
+    final rawSize = json['petSize'];
+    final petSize = rawSize is num ? rawSize.toDouble().clamp(64.0, 180.0) : 108.0;
     return RelaySettings(
       baseUrl: baseUrl,
       token: (json['token'] as String?) ?? '',
@@ -140,6 +156,8 @@ class RelaySettings {
       customCaPem: (json['customCaPem'] as String?) ?? '',
       trustedCertSha256: (json['trustedCertSha256'] as String?) ?? '',
       allowInsecureTls: (json['allowInsecureTls'] as bool?) ?? false,
+      petEnabled: (json['petEnabled'] as bool?) ?? true,
+      petSize: petSize,
     );
   }
 
@@ -247,6 +265,14 @@ class SettingsController extends StateNotifier<RelaySettings> {
     await _persist();
   }
 
+  Future<void> setPetPreferences({bool? enabled, double? size}) async {
+    state = state.copyWith(
+      petEnabled: enabled ?? state.petEnabled,
+      petSize: size != null ? size.clamp(64.0, 180.0) : state.petSize,
+    );
+    await _persist();
+  }
+
   Future<void> signOut() async {
     state = RelaySettings(
       baseUrl: state.baseUrl,
@@ -255,6 +281,8 @@ class SettingsController extends StateNotifier<RelaySettings> {
       customCaPem: state.customCaPem,
       trustedCertSha256: state.trustedCertSha256,
       allowInsecureTls: state.allowInsecureTls,
+      petEnabled: state.petEnabled,
+      petSize: state.petSize,
     );
     await _persist();
   }

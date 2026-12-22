@@ -21,6 +21,7 @@ import '../chat/transcript.dart';
 import '../state/app_controller.dart';
 import '../state/attachment_cache.dart';
 import '../state/providers.dart';
+import '../state/speech_service.dart';
 import '../theme.dart';
 import 'app_drawer.dart';
 import 'app_logo.dart';
@@ -29,6 +30,7 @@ import 'composer.dart';
 import 'deliverable_viewer.dart';
 import 'markdown_text.dart';
 import 'model_picker.dart';
+import 'pet_overlay.dart';
 import 'process_timeline.dart';
 import 'workspace_sheet.dart';
 
@@ -79,6 +81,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
+    final settings = ref.watch(settingsProvider);
     final sessionId = state.activeSessionId;
 
     return Scaffold(
@@ -122,26 +125,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       // Rendering them only inside the matching session meant a question asked
       // while the phone was on the home screen — or in another task — was
       // invisible even though it had arrived.
-      body: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onHorizontalDragEnd: (details) {
-          if ((details.primaryVelocity ?? 0) > 420) {
-            _openDrawer();
-          }
-        },
-        child: Column(
-          children: [
-            if (state.loading || state.sessionsLoading)
-              const LinearProgressIndicator(minHeight: 2),
-            if (state.approvals.isNotEmpty)
-              _PendingAsksPanel(asks: state.approvals),
-            Expanded(
-              child: sessionId == null
-                  ? const WelcomeView()
-                  : SessionView(key: ValueKey(sessionId), sessionId: sessionId),
+      body: Stack(
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragEnd: (details) {
+              if ((details.primaryVelocity ?? 0) > 420) {
+                _openDrawer();
+              }
+            },
+            child: Column(
+              children: [
+                if (state.loading || state.sessionsLoading)
+                  const LinearProgressIndicator(minHeight: 2),
+                if (state.approvals.isNotEmpty)
+                  _PendingAsksPanel(asks: state.approvals),
+                Expanded(
+                  child: sessionId == null
+                      ? const WelcomeView()
+                      : SessionView(key: ValueKey(sessionId), sessionId: sessionId),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          PetOverlay(
+            enabled: settings.petEnabled,
+            size: settings.petSize,
+            sessionRunning: state.activeSession?.running ?? false,
+            hasPendingApproval: state.approvals.isNotEmpty,
+            hasError: state.sessionsError != null || state.error != null,
+          ),
+        ],
       ),
     );
   }
@@ -177,6 +191,137 @@ mixin _AttachmentPicker<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
   void _removeAttachment(PendingAttachment attachment) {
     ref.read(appControllerProvider.notifier).removeAttachment(attachment.id);
+  }
+}
+
+/// Offline streaming speech-to-text shared by both compose surfaces.
+mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+  TextEditingController get _voiceInput;
+  bool _listening = false;
+  String _voicePrefix = '';
+
+  @override
+  void dispose() {
+    if (_listening) {
+      unawaited(SpeechService.instance.stop());
+    }
+    super.dispose();
+  }
+
+  Future<void> _toggleVoice() async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (_listening) {
+      await SpeechService.instance.stop();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+
+    if (!await SpeechService.instance.isModelReady()) {
+      if (!mounted) return;
+      final ok = await _promptAndDownloadVoiceModel();
+      if (!mounted || !ok) return;
+    }
+
+    _voicePrefix = _voiceInput.text.trimRight();
+    try {
+      await SpeechService.instance.start(
+        onText: (recognized) {
+          if (!mounted) return;
+          final combined = _voicePrefix.isEmpty
+              ? recognized
+              : (recognized.isEmpty ? _voicePrefix : '$_voicePrefix $recognized');
+          _voiceInput.value = TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+          );
+        },
+        onError: (err) {
+          if (!mounted) return;
+          setState(() => _listening = false);
+          messenger
+            ..clearSnackBars()
+            ..showSnackBar(SnackBar(content: Text('语音识别出错：$err')));
+        },
+      );
+      if (mounted) setState(() => _listening = true);
+    } on Object catch (err) {
+      if (!mounted) return;
+      setState(() => _listening = false);
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('无法启动语音输入：$err')));
+    }
+  }
+
+  Future<bool> _promptAndDownloadVoiceModel() async {
+    var started = false;
+    var done = false;
+    double? progress;
+    String stage = '首次使用离线语音识别需要下载中英双语模型（约 65 MB），下载后可完全离线使用。';
+
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: const Text('准备离线语音模型'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(stage),
+                if (started) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(value: progress),
+                ],
+              ],
+            ),
+            actions: [
+              if (!started) ...[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    setDialogState(() {
+                      started = true;
+                      stage = '正在下载…';
+                    });
+                    try {
+                      await SpeechService.instance.downloadModel(
+                        onProgress: (p, s) {
+                          if (!ctx.mounted) return;
+                          setDialogState(() {
+                            progress = p;
+                            stage = s;
+                          });
+                        },
+                      );
+                      done = true;
+                      if (ctx.mounted) Navigator.of(ctx).pop(true);
+                    } on Object catch (e) {
+                      if (!ctx.mounted) return;
+                      setDialogState(() {
+                        started = false;
+                        stage = '下载失败：$e';
+                      });
+                    }
+                  },
+                  child: const Text('下载并启用'),
+                ),
+              ] else if (done)
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('完成'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    return result == true;
   }
 }
 
@@ -630,9 +775,12 @@ class WelcomeView extends ConsumerStatefulWidget {
 }
 
 class _WelcomeViewState extends ConsumerState<WelcomeView>
-    with _AttachmentPicker<WelcomeView>, _SessionCommandActions<WelcomeView> {
+    with _AttachmentPicker<WelcomeView>, _SessionCommandActions<WelcomeView>, _VoiceInputMixin<WelcomeView> {
   final _input = TextEditingController();
   bool _sending = false;
+
+  @override
+  TextEditingController get _voiceInput => _input;
 
   @override
   void dispose() {
@@ -738,6 +886,8 @@ class _WelcomeViewState extends ConsumerState<WelcomeView>
             uploading: state.uploadingAttachments,
             onAttach: _pickAttachment,
             onPlusMenu: () => _openPlusMenu(null),
+            onVoice: _toggleVoice,
+            listening: _listening,
             onRemoveAttachment: _removeAttachment,
             leading: WorkspaceChip(
               label: state.workspace.isEmpty ? '默认工作区' : _lastSegment(state.workspace),
@@ -855,9 +1005,16 @@ class SessionView extends ConsumerStatefulWidget {
 }
 
 class _SessionViewState extends ConsumerState<SessionView>
-    with _AttachmentPicker<SessionView>, _SessionCommandActions<SessionView>, WidgetsBindingObserver {
+    with
+        _AttachmentPicker<SessionView>,
+        _SessionCommandActions<SessionView>,
+        _VoiceInputMixin<SessionView>,
+        WidgetsBindingObserver {
   final _transcript = Transcript();
   final _input = TextEditingController();
+
+  @override
+  TextEditingController get _voiceInput => _input;
   final _scroll = ScrollController();
   StreamSubscription<FollowFrame>? _subscription;
   Timer? _retry;
@@ -1244,6 +1401,8 @@ class _SessionViewState extends ConsumerState<SessionView>
             uploading: state.uploadingAttachments,
             onAttach: _pickAttachment,
             onPlusMenu: () => _openPlusMenu(session),
+            onVoice: _toggleVoice,
+            listening: _listening,
             onRemoveAttachment: _removeAttachment,
           ),
         ),
