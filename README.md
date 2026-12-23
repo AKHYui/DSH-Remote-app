@@ -205,4 +205,4 @@ assets/      ca.crt（中继的公开 CA 证书）
 
 ## 许可
 
-MIT，详见 [LICENSE](LICENSE)。
+MIT + NO CLAUDE (MITNC-1.0)，详见 [LICENSE](LICENSE)。
