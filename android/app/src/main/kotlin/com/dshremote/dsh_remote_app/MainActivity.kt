@@ -2,6 +2,7 @@ package com.dshremote.dsh_remote_app
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -61,9 +62,94 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "compressImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val maxBytes = call.argument<Int>("maxBytes") ?: (2 * 1024 * 1024)
+                        if (bytes == null) {
+                            result.error("bad_args", "bytes required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val compressed = compressImageToJpeg(bytes, maxBytes)
+                                runOnUiThread { result.success(compressed) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("compress_error", e.message, null) }
+                            }
+                        }.start()
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun compressImageToJpeg(bytes: ByteArray, maxBytes: Int): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawMax = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (rawMax / sample > 2400) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            ?: throw IllegalArgumentException("无法解码图片")
+
+        val base = if (decoded.hasAlpha()) {
+            val flattened = Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888)
+            Canvas(flattened).apply {
+                drawColor(Color.WHITE)
+                drawBitmap(decoded, 0f, 0f, null)
+            }
+            decoded.recycle()
+            flattened
+        } else {
+            decoded
+        }
+
+        try {
+            val steps = listOf(
+                2000 to 85,
+                2000 to 72,
+                1600 to 72,
+                1600 to 60,
+                1280 to 60,
+                1280 to 48,
+                1024 to 48,
+                800 to 42,
+                640 to 38,
+            )
+            var smallest = bytes
+            for ((maxEdge, quality) in steps) {
+                val longEdge = maxOf(base.width, base.height)
+                val target = if (longEdge > maxEdge) {
+                    val scale = maxEdge.toFloat() / longEdge
+                    Bitmap.createScaledBitmap(
+                        base,
+                        maxOf(1, (base.width * scale).toInt()),
+                        maxOf(1, (base.height * scale).toInt()),
+                        true,
+                    )
+                } else {
+                    base
+                }
+                val stream = ByteArrayOutputStream()
+                target.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+                if (target !== base) {
+                    target.recycle()
+                }
+                val out = stream.toByteArray()
+                if (out.size < smallest.size) {
+                    smallest = out
+                }
+                if (out.size <= maxBytes) {
+                    return out
+                }
+            }
+            return smallest
+        } finally {
+            base.recycle()
+        }
     }
 
     private fun renderPdfPages(bytes: ByteArray): List<ByteArray> {
