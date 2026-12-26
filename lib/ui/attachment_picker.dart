@@ -13,16 +13,15 @@
 library;
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../chat/attachments.dart';
+import '../state/image_compressor.dart';
 import '../theme.dart';
-
-const MethodChannel _appChannel = MethodChannel('dsh_remote/app');
 
 /// The long edge an image is compressed to before it is encoded.
 ///
@@ -148,7 +147,7 @@ Future<AttachmentPickResult> _pickImages(BuildContext context, ImageSource sourc
         bytes: bytes,
         kind: 'image',
       );
-      attachment = await _maybeCompressImage(attachment);
+      attachment = await compressImageToBudget(attachment);
       final reason = attachmentRejection(attachment);
       if (reason != null) {
         errors.add(reason);
@@ -200,7 +199,7 @@ Future<AttachmentPickResult> _pickFiles(BuildContext context) async {
       // PNG chosen through 选择文件 still skips the upload round trip.
       kind: 'file',
     );
-    attachment = await _maybeCompressImage(attachment);
+    attachment = await compressImageToBudget(attachment);
     final reason = attachmentRejection(attachment);
     if (reason != null) {
       errors.add(reason);
@@ -231,41 +230,6 @@ Future<Uint8List?> _bytesOf(PlatformFile file) async {
 String _imageName(XFile file) {
   if (file.name.isNotEmpty) return file.name;
   return PendingAttachment.namedFromExtension('jpg');
-}
-
-String _asJpgName(String name) {
-  final dot = name.lastIndexOf('.');
-  if (dot <= 0) return '$name.jpg';
-  return '${name.substring(0, dot)}.jpg';
-}
-
-Future<PendingAttachment> _maybeCompressImage(PendingAttachment attachment) async {
-  if (!Platform.isAndroid ||
-      !attachment.isImage ||
-      attachment.bytes.length <= maxAttachmentBytes ||
-      attachment.wireMediaType == 'image/gif') {
-    return attachment;
-  }
-  try {
-    final compressed = await _appChannel.invokeMethod<Uint8List>(
-      'compressImage',
-      {
-        'bytes': attachment.bytes,
-        'maxBytes': maxAttachmentBytes,
-      },
-    );
-    if (compressed != null && compressed.isNotEmpty && compressed.length < attachment.bytes.length) {
-      return PendingAttachment.forContent(
-        id: attachment.id,
-        name: _asJpgName(attachment.name),
-        bytes: compressed,
-        kind: 'image',
-      );
-    }
-  } on Object {
-    // Fall back to the original bytes; attachmentRejection will explain if too large.
-  }
-  return attachment;
 }
 
 /// Non-empty prose for a thrown object: some platform errors stringify to ''.

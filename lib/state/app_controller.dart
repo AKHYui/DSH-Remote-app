@@ -20,6 +20,7 @@ import '../chat/attachments.dart';
 import '../chat/transcript.dart';
 import '../ui/deliverable_viewer.dart';
 import 'attachment_cache.dart';
+import 'image_compressor.dart';
 import 'settings.dart';
 
 /// How an archive attempt ended.
@@ -635,8 +636,16 @@ class AppController extends StateNotifier<AppState> {
       }
     }
 
-    final images = staged.where((item) => item.isImage).toList(growable: false);
+    var images = staged.where((item) => item.isImage).toList(growable: false);
     final files = staged.where((item) => !item.isImage).toList(growable: false);
+    if (images.length > 1 ||
+        images.fold<int>(0, (sum, img) => sum + img.bytes.length) > maxTotalInlineImageBytes) {
+      images = await fitImagesToTotalBudget(images, maxTotalBytes: maxTotalInlineImageBytes);
+    }
+    final totalImageBytes = images.fold<int>(0, (sum, img) => sum + img.bytes.length);
+    if (totalImageBytes > maxTotalInlineImageBytes) {
+      return '多张图片合计过大（${formatBytes(totalImageBytes)}），请减少张数或分批发送（单条上限约 2.7 MB）';
+    }
     final receipts = <String, String>{};
     final requestId = 'app-${DateTime.now().microsecondsSinceEpoch}';
 
@@ -681,8 +690,9 @@ class AppController extends StateNotifier<AppState> {
         uploadingAttachments: false,
         attachments: const [],
       );
+      final finalStaged = [...images, ...files];
       final echoedAttachments = [
-        for (final item in staged)
+        for (final item in finalStaged)
           UserAttachment(
             kind: item.isImage ? 'image' : 'file',
             name: item.name,

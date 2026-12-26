@@ -29,6 +29,11 @@ const int relayMaxRequestBytes = 4 * 1024 * 1024;
 /// gone by then.
 const int maxAttachmentBytes = 2 * 1024 * 1024;
 
+/// Maximum combined raw bytes for all inline images in one `session.prompt`.
+/// Base64 inflates by 4/3, so 2.7 MiB raw becomes ~3.6 MiB JSON, leaving safe
+/// headroom below [relayMaxRequestBytes] (4 MiB) for text and JSON framing.
+const int maxTotalInlineImageBytes = 2800 * 1024;
+
 /// The media types `session.prompt` accepts for an inline image block.
 const Set<String> imageMediaTypes = {
   'image/png',
