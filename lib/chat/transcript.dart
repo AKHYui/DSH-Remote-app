@@ -931,13 +931,14 @@ class Transcript {
       if (currentKind == 'reasoning') {
         items.add(ReasoningNote(seq: seq, text: text));
       } else {
-        // After compaction DSH may emit the same assistant/message text twice
-        // under distinct sequence numbers within the same turn.
+        // After compaction or a mid-turn tool call, the model may emit the same
+        // assistant/message text twice under distinct sequence numbers — sometimes
+        // differing only by a stray newline/space or trailing character.
         var isDuplicateInTurn = false;
         for (var i = items.length - 1; i >= 0; i--) {
           final prev = items[i];
           if (prev is UserBubble || prev is PendingUserBubble) break;
-          if (prev is AssistantBubble && prev.text == text) {
+          if (prev is AssistantBubble && _isSameTurnDuplicateText(prev.text, text)) {
             isDuplicateInTurn = true;
             break;
           }
@@ -959,6 +960,22 @@ class Transcript {
       buffer.write(text);
     }
     flush();
+  }
+
+  static String _normalizeForDedup(String text) =>
+      text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+
+  static bool _isSameTurnDuplicateText(String a, String b) {
+    if (a == b) return true;
+    final na = _normalizeForDedup(a);
+    final nb = _normalizeForDedup(b);
+    if (na == nb) return true;
+    if (na.length < 40 || nb.length < 40) return false;
+    final shorter = na.length < nb.length ? na.length : nb.length;
+    final longer = na.length > nb.length ? na.length : nb.length;
+    if (shorter / longer < 0.92) return false;
+    final checkLen = (shorter * 0.5).floor();
+    return na.substring(0, checkLen) == nb.substring(0, checkLen);
   }
 
   void _appendToolResult(SessionEvent event) {
