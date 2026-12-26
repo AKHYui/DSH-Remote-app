@@ -1266,7 +1266,9 @@ class _SessionViewState extends ConsumerState<SessionView>
             // The footer numbers live in the projections, which arrive with a list
             // read rather than with the stream. Ask for one when a step settles, so
             // the line keeps up with the turn instead of waiting for the next poll.
-            if (event?.type == 'step/end' || event?.type == 'turn/end') {
+            if (event?.type == 'step/end' ||
+                event?.type == 'turn/end' ||
+                event?.type == 'compaction/end') {
               ref.read(appControllerProvider.notifier).scheduleSessionRefresh();
             }
           } else if (frame.kind == 'assistant-stream') {
@@ -1421,7 +1423,8 @@ class _SessionViewState extends ConsumerState<SessionView>
     final rows = buildRows(_transcript.items);
     final streaming = _transcript.streamingText;
 
-    if (rows.isEmpty && streaming.isEmpty && !running) {
+    final isBusy = running || _transcript.compacting;
+    if (rows.isEmpty && streaming.isEmpty && !isBusy) {
       return Center(
         child: Text(
           _live ? '这个任务还是空的，发一条消息试试。' : '正在打开任务…',
@@ -1438,7 +1441,7 @@ class _SessionViewState extends ConsumerState<SessionView>
       error: _olderError,
       onRetry: _loadOlder,
     );
-    final hasLiveRow = streaming.isNotEmpty || running;
+    final hasLiveRow = streaming.isNotEmpty || isBusy;
     final itemCount = rows.length + (hasLiveRow ? 1 : 0) + 1;
 
     return ListView.builder(
@@ -1452,7 +1455,9 @@ class _SessionViewState extends ConsumerState<SessionView>
           if (index == 0) {
             return streaming.isNotEmpty
                 ? _StreamingBubble(text: streaming)
-                : const _AgentRunningIndicator();
+                : _AgentRunningIndicator(
+                    label: _transcript.compacting ? '正在压缩上下文' : '正在处理任务',
+                  );
           }
           return _buildRow(theme, rows[reverseIndexOf(rows.length, index - 1)]);
         }
@@ -2236,7 +2241,9 @@ class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderState
 
 /// Smooth animated indicator shown while the agent is thinking or executing tools.
 class _AgentRunningIndicator extends StatefulWidget {
-  const _AgentRunningIndicator();
+  const _AgentRunningIndicator({this.label = '正在处理任务'});
+
+  final String label;
 
   @override
   State<_AgentRunningIndicator> createState() => _AgentRunningIndicatorState();
@@ -2275,7 +2282,7 @@ class _AgentRunningIndicatorState extends State<_AgentRunningIndicator>
               const _PulsingDot(size: 7),
               const SizedBox(width: 8),
               Text(
-                '正在处理任务',
+                widget.label,
                 style: theme.textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
               ),
               const SizedBox(width: 6),

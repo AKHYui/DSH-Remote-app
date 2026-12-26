@@ -596,6 +596,9 @@ class Transcript {
   /// Text the model is streaming before the message is committed.
   String streamingText = '';
 
+  /// True between `compaction/start` and `compaction/end`.
+  bool compacting = false;
+
   int get lastSeq => _maxSeq;
   int _maxSeq = 0;
   int _localSeq = -1;
@@ -658,6 +661,7 @@ class Transcript {
     items.clear();
     _toolCallIndex.clear();
     streamingText = '';
+    compacting = false;
     _maxSeq = 0;
   }
 
@@ -882,6 +886,23 @@ class Transcript {
             files: files,
           ),
         );
+      case 'compaction/start':
+        compacting = true;
+        items.add(SystemNote(seq: event.seq, text: '正在压缩上下文…'));
+      case 'compaction/end':
+        compacting = false;
+        var replaced = false;
+        for (var i = items.length - 1; i >= 0; i--) {
+          final item = items[i];
+          if (item is SystemNote && item.text == '正在压缩上下文…') {
+            items[i] = SystemNote(seq: event.seq, text: '上下文已压缩');
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) {
+          items.add(SystemNote(seq: event.seq, text: '上下文已压缩'));
+        }
       case 'turn/end':
         _appendTurnEnd(event);
       default:
