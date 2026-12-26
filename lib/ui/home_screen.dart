@@ -253,6 +253,69 @@ mixin _VoiceInputMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
 /// Plus-menu actions shared by both the welcome view and an active session.
 mixin _SessionCommandActions<T extends ConsumerStatefulWidget> on _AttachmentPicker<T> {
+  final Set<String> _activeModeTags = <String>{};
+
+  static const Map<String, String> _modeLabels = {
+    'goal': '目标',
+    'plan': '计划',
+    'feedback': '反馈',
+  };
+
+  Widget? _buildModeChips({Widget? trailing}) {
+    if (_activeModeTags.isEmpty) return trailing;
+    final chips = _activeModeTags.map((tag) {
+      final label = _modeLabels[tag] ?? tag;
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: Material(
+          color: AppColors.accentSoft,
+          borderRadius: BorderRadius.circular(AppRadius.full),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+            onTap: () => unawaited(_closeModeTag(tag)),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.accentText,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.close_rounded, size: 14, color: AppColors.accentText),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }).toList(growable: false);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ...chips,
+          if (trailing != null) trailing,
+        ],
+      ),
+    );
+  }
+
+  Future<void> _closeModeTag(String tag) async {
+    if (!_activeModeTags.contains(tag)) return;
+    setState(() => _activeModeTags.remove(tag));
+    if (tag == 'plan' && ref.read(appControllerProvider).activeSessionId != null) {
+      await _runSlashCommand('/plan', successMessage: '已关闭计划模式 (/plan)');
+    }
+  }
+
   Future<bool> _ensureActiveSession(ScaffoldMessengerState messenger) async {
     final state = ref.read(appControllerProvider);
     if (state.activeSessionId != null) return true;
@@ -369,6 +432,7 @@ mixin _SessionCommandActions<T extends ConsumerStatefulWidget> on _AttachmentPic
       case 'file':
         await _pickAttachment();
       case 'goal':
+        if (mounted) setState(() => _activeModeTags.add('goal'));
         await _promptAndRunCommand(
           title: '设置或查看目标 (/goal)',
           hint: '输入长期目标内容，留空则查看当前目标',
@@ -376,8 +440,22 @@ mixin _SessionCommandActions<T extends ConsumerStatefulWidget> on _AttachmentPic
           allowEmpty: true,
         );
       case 'plan':
-        await _runSlashCommand('/plan', successMessage: '已切换计划模式 (/plan)');
+        final turningOn = !_activeModeTags.contains('plan');
+        if (mounted) {
+          setState(() {
+            if (turningOn) {
+              _activeModeTags.add('plan');
+            } else {
+              _activeModeTags.remove('plan');
+            }
+          });
+        }
+        await _runSlashCommand(
+          '/plan',
+          successMessage: turningOn ? '已开启计划模式 (/plan)' : '已关闭计划模式 (/plan)',
+        );
       case 'feedback':
+        if (mounted) setState(() => _activeModeTags.add('feedback'));
         await _promptAndRunCommand(
           title: '发送反馈 (/feedback)',
           hint: '输入关于当前会话的反馈内容',
@@ -815,9 +893,11 @@ class _WelcomeViewState extends ConsumerState<WelcomeView>
             onVoice: _toggleVoice,
             listening: _listening,
             onRemoveAttachment: _removeAttachment,
-            leading: WorkspaceChip(
-              label: state.workspace.isEmpty ? '默认工作区' : _lastSegment(state.workspace),
-              onTap: _pickWorkspace,
+            leading: _buildModeChips(
+              trailing: WorkspaceChip(
+                label: state.workspace.isEmpty ? '默认工作区' : _lastSegment(state.workspace),
+                onTap: _pickWorkspace,
+              ),
             ),
           ),
         ),
@@ -1329,6 +1409,7 @@ class _SessionViewState extends ConsumerState<SessionView>
             onPlusMenu: () => _openPlusMenu(session),
             onVoice: _toggleVoice,
             listening: _listening,
+            leading: _buildModeChips(),
             onRemoveAttachment: _removeAttachment,
           ),
         ),

@@ -910,7 +910,20 @@ class Transcript {
       if (currentKind == 'reasoning') {
         items.add(ReasoningNote(seq: seq, text: text));
       } else {
-        items.add(AssistantBubble(seq: seq, text: text, interrupted: interrupted));
+        // After compaction DSH may emit the same assistant/message text twice
+        // under distinct sequence numbers within the same turn.
+        var isDuplicateInTurn = false;
+        for (var i = items.length - 1; i >= 0; i--) {
+          final prev = items[i];
+          if (prev is UserBubble || prev is PendingUserBubble) break;
+          if (prev is AssistantBubble && prev.text == text) {
+            isDuplicateInTurn = true;
+            break;
+          }
+        }
+        if (!isDuplicateInTurn) {
+          items.add(AssistantBubble(seq: seq, text: text, interrupted: interrupted));
+        }
       }
     }
 
