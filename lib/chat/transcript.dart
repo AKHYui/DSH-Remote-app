@@ -23,9 +23,9 @@ sealed class ChatItem {
   bool get isProcess => switch (this) {
         ReasoningNote() => true,
         ToolCall() => true,
+        AssistantBubble(:final isIntermediate) => isIntermediate,
         UserBubble() => false,
         PendingUserBubble() => false,
-        AssistantBubble() => false,
         ContextNotice() => false,
         DeliverablesCard() => false,
         SystemNote() => false,
@@ -445,10 +445,21 @@ List<DeliverableFile> parseDeliverables(Object? data) {
   return files;
 }
 /// A message from the model.
+///
+/// When [isIntermediate] is true, the message came from a step that also
+/// issued a tool call, so it belongs inside the collapsed [ProcessTimeline]
+/// rather than standing as the final reply (matching DSH Web's `latestAnswer`
+/// model).
 final class AssistantBubble extends ChatItem {
-  const AssistantBubble({required super.seq, required this.text, this.interrupted = false});
+  const AssistantBubble({
+    required super.seq,
+    required this.text,
+    this.interrupted = false,
+    this.isIntermediate = false,
+  });
   final String text;
   final bool interrupted;
+  final bool isIntermediate;
 }
 
 /// The model's reasoning, shown collapsed by default.
@@ -919,6 +930,19 @@ class Transcript {
       return;
     }
 
+    // Align with DSH Web (`latestAnswer` / `processSpec`): when a step emits
+    // a tool call alongside text, that message is intermediate process work
+    // rather than the final reply, so its text folds into the same timeline as
+    // reasoning and tool calls instead of splitting the process in two.
+    var hasToolCall = false;
+    for (final block in content) {
+      final type = asString(asMap(block)['type']);
+      if (type == 'tool-call' || type == 'tool_call') {
+        hasToolCall = true;
+        break;
+      }
+    }
+
     // Group consecutive blocks of the same kind so a message that interleaves
     // reasoning and text renders as alternating sections rather than confetti.
     final buffer = StringBuffer();
@@ -931,21 +955,14 @@ class Transcript {
       if (currentKind == 'reasoning') {
         items.add(ReasoningNote(seq: seq, text: text));
       } else {
-        // After compaction or a mid-turn tool call, the model may emit the same
-        // assistant/message text twice under distinct sequence numbers — sometimes
-        // differing only by a stray newline/space or trailing character.
-        var isDuplicateInTurn = false;
-        for (var i = items.length - 1; i >= 0; i--) {
-          final prev = items[i];
-          if (prev is UserBubble || prev is PendingUserBubble) break;
-          if (prev is AssistantBubble && _isSameTurnDuplicateText(prev.text, text)) {
-            isDuplicateInTurn = true;
-            break;
-          }
-        }
-        if (!isDuplicateInTurn) {
-          items.add(AssistantBubble(seq: seq, text: text, interrupted: interrupted));
-        }
+        items.add(
+          AssistantBubble(
+            seq: seq,
+            text: text,
+            interrupted: interrupted,
+            isIntermediate: hasToolCall,
+          ),
+        );
       }
     }
 
@@ -960,22 +977,6 @@ class Transcript {
       buffer.write(text);
     }
     flush();
-  }
-
-  static String _normalizeForDedup(String text) =>
-      text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
-
-  static bool _isSameTurnDuplicateText(String a, String b) {
-    if (a == b) return true;
-    final na = _normalizeForDedup(a);
-    final nb = _normalizeForDedup(b);
-    if (na == nb) return true;
-    if (na.length < 40 || nb.length < 40) return false;
-    final shorter = na.length < nb.length ? na.length : nb.length;
-    final longer = na.length > nb.length ? na.length : nb.length;
-    if (shorter / longer < 0.92) return false;
-    final checkLen = (shorter * 0.5).floor();
-    return na.substring(0, checkLen) == nb.substring(0, checkLen);
   }
 
   void _appendToolResult(SessionEvent event) {

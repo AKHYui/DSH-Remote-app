@@ -101,6 +101,70 @@ void main() {
       expect(textOf(transcript.items[2]), 'c');
     });
 
+    test('folds text from an assistant step that also emits a tool call into one timeline', () {
+      final transcript = Transcript()
+        ..applyEvent(event('user/message', 1, {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'go'},
+          ],
+        }))
+        ..applyEvent(event('assistant/message', 2, {
+          'turn': 1,
+          'step': 1,
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {'type': 'reasoning', 'text': 'thinking'},
+              {'type': 'text', 'text': 'draft reply'},
+              {'type': 'tool-call', 'id': 'c1', 'name': 'bash'},
+            ],
+          },
+        }))
+        ..applyEvent(event('tool/call', 3, {
+          'callId': 'c1',
+          'name': 'bash',
+          'arguments': '{"command":"store"}',
+        }))
+        ..applyEvent(event('tool/result', 4, {
+          'callId': 'c1',
+          'message': {
+            'content': [
+              {'type': 'text', 'text': 'stored'},
+            ],
+          },
+        }))
+        ..applyEvent(event('assistant/message', 5, {
+          'turn': 1,
+          'step': 2,
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'final reply'},
+            ],
+          },
+        }));
+
+      final rows = buildRows(transcript.items);
+      expect(rows, hasLength(3));
+      expect(rows[0], isA<MessageRow>());
+      expect((rows[0] as MessageRow).item, isA<UserBubble>());
+
+      expect(rows[1], isA<ProcessTimeline>());
+      final timeline = rows[1] as ProcessTimeline;
+      expect(timeline.items, hasLength(3));
+      expect(timeline.items[0], isA<ReasoningNote>());
+      expect(timeline.items[1], isA<AssistantBubble>());
+      expect((timeline.items[1] as AssistantBubble).isIntermediate, isTrue);
+      expect(textOf(timeline.items[1]), 'draft reply');
+      expect(timeline.items[2], isA<ToolCall>());
+
+      expect(rows[2], isA<MessageRow>());
+      final finalBubble = (rows[2] as MessageRow).item as AssistantBubble;
+      expect(finalBubble.isIntermediate, isFalse);
+      expect(finalBubble.text, 'final reply');
+    });
+
     test('attaches a tool result to its call', () {
       final transcript = Transcript()
         ..applyEvent(event('tool/call', 1, {

@@ -121,6 +121,7 @@ class _ProcessTimelineViewState extends State<ProcessTimelineView> {
                               padding: const EdgeInsets.only(bottom: 8),
                               child: switch (item) {
                                 ReasoningNote() => _ReasoningStep(text: item.text),
+                                AssistantBubble() => _ReasoningStep(text: item.text),
                                 ToolCall() => _ToolStep(call: item),
                                 _ => const SizedBox.shrink(),
                               },
