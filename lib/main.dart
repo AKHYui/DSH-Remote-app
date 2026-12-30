@@ -34,7 +34,37 @@ class DshRemoteApp extends ConsumerWidget {
       title: 'DSH Remote',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
+      navigatorObservers: [_UnfocusNavigatorObserver()],
       home: settings.isReady ? const HomeScreen() : const SetupScreen(),
     );
+  }
+}
+
+/// Clears focus on route transitions so popping a sheet, dialog, or page never
+/// restores focus to a previous text field and re-opens the keyboard.
+class _UnfocusNavigatorObserver extends NavigatorObserver {
+  void _unfocus() {
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _unfocus();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _unfocus());
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _unfocus();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _unfocus();
   }
 }

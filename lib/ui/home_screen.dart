@@ -22,7 +22,9 @@ import '../state/app_controller.dart';
 import '../state/attachment_cache.dart';
 import '../state/providers.dart';
 import '../state/speech_service.dart';
+import '../state/update_service.dart';
 import '../theme.dart';
+import 'update_dialog.dart';
 import 'app_drawer.dart';
 import 'app_logo.dart';
 import 'attachment_picker.dart';
@@ -48,6 +50,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkUpdateOnStartup());
+  }
+
+  Future<void> _checkUpdateOnStartup() async {
+    final result = await UpdateService.instance.checkOnStartup();
+    if (!mounted || result?.release == null) return;
+    await showUpdateDialog(
+      context,
+      release: result!.release!,
+      currentVersion: result.currentVersion,
+    );
   }
 
   @override
@@ -63,6 +76,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     // background stayed visible here. Coming back to the foreground is exactly when
     // the list has to be right.
     if (state == AppLifecycleState.resumed) {
+      FocusManager.instance.primaryFocus?.unfocus();
       unawaited(ref.read(appControllerProvider.notifier).loadSessions());
     }
   }
@@ -74,6 +88,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
   /// still listed here until something else happened to reload it — which read as
   /// "archived conversations still show up".
   void _openDrawer() {
+    FocusManager.instance.primaryFocus?.unfocus();
     unawaited(ref.read(appControllerProvider.notifier).loadSessions());
     _scaffoldKey.currentState?.openDrawer();
   }
@@ -90,6 +105,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       drawerEdgeDragWidth: 80,
       onDrawerChanged: (isOpen) {
         if (isOpen) {
+          FocusManager.instance.primaryFocus?.unfocus();
           unawaited(ref.read(appControllerProvider.notifier).loadSessions());
         }
       },
@@ -116,7 +132,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
               child: CircleIconButton(
                 icon: Icons.add_comment_outlined,
                 tooltip: '新建任务',
-                onTap: () => ref.read(appControllerProvider.notifier).composeNew(),
+                onTap: () {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  ref.read(appControllerProvider.notifier).composeNew();
+                },
               ),
             ),
         ],
@@ -498,7 +517,7 @@ mixin _SessionCommandActions<T extends ConsumerStatefulWidget> on _AttachmentPic
           controller: ctrl,
           maxLines: 3,
           minLines: 1,
-          autofocus: true,
+          onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
           decoration: InputDecoration(hintText: hint),
         ),
         actions: [
@@ -2705,7 +2724,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
           Text((question['question'] ?? '').toString(), style: theme.textTheme.bodyMedium),
           const SizedBox(height: 8),
           if (options.isEmpty)
-            TextField(controller: _custom[id], decoration: const InputDecoration(hintText: '回答'))
+            TextField(
+              controller: _custom[id],
+              onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+              decoration: const InputDecoration(hintText: '回答'),
+            )
           else
             Wrap(
               spacing: 8,

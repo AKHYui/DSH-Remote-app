@@ -270,6 +270,7 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
             child: TextField(
               controller: _filter,
               autocorrect: false,
+              onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 hintText: '搜索模型…',

@@ -9,8 +9,10 @@ import '../api/relay_events.dart';
 import '../state/providers.dart';
 import '../state/settings.dart';
 import '../state/speech_service.dart';
+import '../state/update_service.dart';
 import '../theme.dart';
 import 'setup_screen.dart';
+import 'update_dialog.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -291,6 +293,7 @@ class _AboutTilesState extends State<_AboutTiles> {
   static const _repoUrl = 'https://github.com/AKHYui/DSH-Remote-app';
 
   String _version = '0.3.0';
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
@@ -306,6 +309,36 @@ class _AboutTilesState extends State<_AboutTiles> {
       }
     } on Object {
       // Tests and non-Android targets keep the fallback version string.
+    }
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await UpdateService.instance.checkForUpdate(
+        knownCurrentVersion: _version,
+      );
+      if (!mounted) return;
+      if (result.release != null) {
+        await showUpdateDialog(
+          context,
+          release: result.release!,
+          currentVersion: result.currentVersion,
+        );
+      } else {
+        messenger
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('当前已是最新版本 (v${normaliseVersion(_version)})')));
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('检查更新失败：$e')));
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
@@ -335,6 +368,18 @@ class _AboutTilesState extends State<_AboutTiles> {
             'v$_version',
             style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
           ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.system_update_rounded),
+          title: const Text('检查更新'),
+          trailing: _checkingUpdate
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.chevron_right_rounded),
+          onTap: _checkingUpdate ? null : _checkForUpdate,
         ),
         ListTile(
           leading: const Icon(Icons.code_rounded),

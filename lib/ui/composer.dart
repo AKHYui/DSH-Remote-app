@@ -102,6 +102,7 @@ class Composer extends StatelessWidget {
             maxLines: 6,
             textInputAction: TextInputAction.newline,
             keyboardType: TextInputType.multiline,
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
             style: theme.textTheme.bodyMedium,
             decoration: InputDecoration(
               hintText: hintText,
