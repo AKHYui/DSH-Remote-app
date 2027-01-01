@@ -285,5 +285,26 @@ void main() {
       expect(client.promptCalls, 0);
       expect(controller.state.attachments, hasLength(1));
     });
+
+    test('switching sessions keeps text and attachment drafts isolated per session', () {
+      controller.openSession('s1');
+      controller.setDraftText('s1', 'hello from s1');
+      controller.addAttachment(image('img-1'));
+      controller.addAttachment(document('f1'));
+
+      controller.openSession('s2');
+      expect(controller.draftTextFor('s2'), isEmpty);
+      expect(controller.state.attachments, isEmpty);
+      controller.setDraftText('s2', 'draft s2');
+      controller.addAttachment(document('f2'));
+
+      controller.openSession('s1');
+      expect(controller.draftTextFor('s1'), 'hello from s1');
+      expect(controller.state.attachments.map((item) => item.id), ['img-1', 'f1']);
+
+      controller.openSession('s2');
+      expect(controller.draftTextFor('s2'), 'draft s2');
+      expect(controller.state.attachments.map((item) => item.id), ['f2']);
+    });
   });
 }

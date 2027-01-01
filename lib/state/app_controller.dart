@@ -190,6 +190,9 @@ class AppState {
       groups.putIfAbsent(key, () => []).add(session);
     }
     final ordered = groups.entries.toList()
+      ..forEach((entry) {
+        entry.value.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      })
       ..sort((a, b) {
         final aLatest = a.value.isEmpty ? 0 : a.value.first.updatedAt;
         final bLatest = b.value.isEmpty ? 0 : b.value.first.updatedAt;
@@ -457,8 +460,38 @@ class AppController extends StateNotifier<AppState> {
     }
   }
 
-  /// Opens an existing session in the main view.
+  final Map<String, String> _textDrafts = {};
+  final Map<String, List<PendingAttachment>> _attachmentDrafts = {};
+
+  String get _activeDraftKey => state.activeSessionId ?? '';
+
+  /// Returns the unsent text draft for [sessionId] (or the new-task screen when null).
+  String draftTextFor(String? sessionId) => _textDrafts[sessionId ?? ''] ?? '';
+
+  /// Saves the unsent text draft for [sessionId] (removes empty entries).
+  void setDraftText(String? sessionId, String text) {
+    final key = sessionId ?? '';
+    if (text.isEmpty) {
+      _textDrafts.remove(key);
+    } else {
+      _textDrafts[key] = text;
+    }
+  }
+
+  void _saveActiveAttachments() {
+    final key = _activeDraftKey;
+    if (state.attachments.isEmpty) {
+      _attachmentDrafts.remove(key);
+    } else {
+      _attachmentDrafts[key] = state.attachments;
+    }
+  }
+
+  /// Opens an existing session in the main view, preserving per-session drafts.
   void openSession(String sessionId) {
+    if (state.activeSessionId != sessionId) {
+      _saveActiveAttachments();
+    }
     SessionSummary? found;
     for (final session in state.sessions) {
       if (session.sessionId == sessionId) found = session;
@@ -466,14 +499,19 @@ class AppController extends StateNotifier<AppState> {
     state = state.copyWith(
       activeSessionId: sessionId,
       workspace: found?.cwd ?? state.workspace,
+      attachments: _attachmentDrafts[sessionId] ?? const [],
     );
   }
 
-  /// Switches the main view back to "start something new".
+  /// Switches the main view back to "start something new", preserving per-session drafts.
   void composeNew({String? workspace}) {
+    if (state.activeSessionId != null) {
+      _saveActiveAttachments();
+    }
     state = state.copyWith(
       clearActiveSession: true,
       workspace: workspace ?? state.workspace,
+      attachments: _attachmentDrafts[''] ?? const [],
     );
   }
 
@@ -581,6 +619,7 @@ class AppController extends StateNotifier<AppState> {
     final reason = attachmentRejection(attachment);
     if (reason != null) return reason;
     state = state.copyWith(attachments: [...state.attachments, attachment]);
+    _saveActiveAttachments();
     return null;
   }
 
@@ -588,11 +627,13 @@ class AppController extends StateNotifier<AppState> {
     state = state.copyWith(
       attachments: state.attachments.where((item) => item.id != id).toList(growable: false),
     );
+    _saveActiveAttachments();
   }
 
   void clearAttachments() {
     if (state.attachments.isEmpty) return;
     state = state.copyWith(attachments: const []);
+    _saveActiveAttachments();
   }
 
   /// Sends [text] with any staged attachments to the active session, creating
@@ -620,6 +661,7 @@ class AppController extends StateNotifier<AppState> {
     final client = _client;
     if (client == null) return '尚未连接中继。';
 
+    final originKey = _activeDraftKey;
     final staged = attachments ?? state.attachments;
     if (text.trim().isEmpty && staged.isEmpty) return '先写点什么，或加一个附件。';
 
@@ -633,6 +675,12 @@ class AppController extends StateNotifier<AppState> {
       sessionId = await createSession(agentPreset: state.agentPreset);
       if (sessionId == null) {
         return state.sessionsError ?? '无法新建会话。';
+      }
+      // Carry the welcome screen's staged attachments into the newly created
+      // session so a failed upload/prompt still leaves them ready to retry.
+      if (staged.isNotEmpty) {
+        _attachmentDrafts[sessionId] = staged;
+        state = state.copyWith(attachments: staged);
       }
     }
 
@@ -686,9 +734,16 @@ class AppController extends StateNotifier<AppState> {
     }
 
     if (mounted) {
+      _textDrafts.remove(originKey);
+      _attachmentDrafts.remove(originKey);
+      final shouldClearActive =
+          _activeDraftKey == originKey || _activeDraftKey == sessionId;
+      if (shouldClearActive) {
+        _attachmentDrafts.remove(_activeDraftKey);
+      }
       state = state.copyWith(
         uploadingAttachments: false,
-        attachments: const [],
+        attachments: shouldClearActive ? const [] : state.attachments,
       );
       final finalStaged = [...images, ...files];
       final echoedAttachments = [

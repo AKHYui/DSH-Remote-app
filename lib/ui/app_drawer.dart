@@ -300,13 +300,25 @@ class _SectionLabel extends StatelessWidget {
 }
 
 /// Workspaces, each with its sessions beneath.
-class _SessionList extends ConsumerWidget {
+///
+/// Workspaces with more than [_initialVisiblePerWorkspace] sessions show only
+/// the newest ones by default and fold the rest behind a lazy expand toggle.
+class _SessionList extends ConsumerStatefulWidget {
   const _SessionList({required this.state});
 
   final AppState state;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SessionList> createState() => _SessionListState();
+}
+
+class _SessionListState extends ConsumerState<_SessionList> {
+  static const int _initialVisiblePerWorkspace = 5;
+  final Set<String> _expandedWorkspaces = {};
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
     final theme = Theme.of(context);
 
     if (state.sessionsError != null) {
@@ -361,8 +373,51 @@ class _SessionList extends ConsumerWidget {
               ],
             ),
           ),
-          for (final session in group.sessions)
-            _SessionTile(session: session, selected: session.sessionId == state.activeSessionId),
+          ...() {
+            final hasMore = group.sessions.length > _initialVisiblePerWorkspace;
+            final isExpanded = _expandedWorkspaces.contains(group.path);
+            final shown = (hasMore && !isExpanded)
+                ? group.sessions.take(_initialVisiblePerWorkspace)
+                : group.sessions;
+            final hiddenCount = group.sessions.length - _initialVisiblePerWorkspace;
+            return <Widget>[
+              for (final session in shown)
+                _SessionTile(
+                  session: session,
+                  selected: session.sessionId == state.activeSessionId,
+                ),
+              if (hasMore)
+                InkWell(
+                  borderRadius: BorderRadius.circular(AppRadius.timeline),
+                  onTap: () => setState(() {
+                    if (isExpanded) {
+                      _expandedWorkspaces.remove(group.path);
+                    } else {
+                      _expandedWorkspaces.add(group.path);
+                    }
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(AppGap.page + 10, 6, AppGap.page, 6),
+                    child: Row(
+                      children: [
+                        Icon(
+                          isExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                          size: 16,
+                          color: AppColors.textTertiary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          isExpanded ? '收起更多会话' : '加载更多会话（$hiddenCount）',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ];
+          }(),
         ],
         if (archived.isNotEmpty) _ArchivedSection(sessions: archived),
       ],

@@ -805,8 +805,29 @@ class _WelcomeViewState extends ConsumerState<WelcomeView>
   @override
   TextEditingController get _voiceInput => _input;
 
+  late final AppController _controller;
+
+  void _syncDraft() {
+    _controller.setDraftText(null, _input.text);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = ref.read(appControllerProvider.notifier);
+    final draft = _controller.draftTextFor(null);
+    if (draft.isNotEmpty) {
+      _input.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+    }
+    _input.addListener(_syncDraft);
+  }
+
   @override
   void dispose() {
+    _input.removeListener(_syncDraft);
     _input.dispose();
     super.dispose();
   }
@@ -1077,9 +1098,24 @@ class _SessionViewState extends ConsumerState<SessionView>
   static const Duration _maxRecoveryGap = Duration(seconds: 60);
   bool _recoveryBlocked = false;
 
+  late final AppController _controller;
+
+  void _syncDraft() {
+    _controller.setDraftText(widget.sessionId, _input.text);
+  }
+
   @override
   void initState() {
     super.initState();
+    _controller = ref.read(appControllerProvider.notifier);
+    final draft = _controller.draftTextFor(widget.sessionId);
+    if (draft.isNotEmpty) {
+      _input.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+    }
+    _input.addListener(_syncDraft);
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1092,6 +1128,7 @@ class _SessionViewState extends ConsumerState<SessionView>
 
   @override
   void dispose() {
+    _input.removeListener(_syncDraft);
     WidgetsBinding.instance.removeObserver(this);
     _generation++;
     _retry?.cancel();
